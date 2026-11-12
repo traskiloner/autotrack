@@ -229,17 +229,33 @@ export const inventoryPartSchema = z.object({
 export const inventoryPartUpdateSchema = inventoryPartSchema.partial();
 
 // ---------------------------------------------------------------------------
-// Alerts
+// Alerts / Revisions
 // ---------------------------------------------------------------------------
+
+const optionalPositiveInt = (label: string) =>
+  z.preprocess(
+    emptyToUndefined,
+    z.coerce
+      .number({ error: `${label} debe ser un número` })
+      .int(`${label} debe ser un número entero`)
+      .positive(`${label} debe ser mayor que 0`)
+      .optional()
+  );
 
 export const alertSchema = z
   .object({
     description: requiredText(255, 'La descripción de la alerta'),
     targetDate: z.preprocess(emptyToUndefined, dateField('La fecha objetivo').optional()),
     targetMileage: optionalNonNegativeInt('El kilometraje objetivo'),
+    isPeriodic: z.boolean().optional().default(false),
+    intervalKm: optionalPositiveInt('El intervalo de kilómetros'),
+    intervalMonths: optionalPositiveInt('El intervalo de meses'),
   })
   .refine((a) => a.targetDate !== undefined || a.targetMileage !== undefined, {
     message: 'Debes introducir una fecha o un kilometraje objetivo',
+  })
+  .refine((a) => !a.isPeriodic || a.intervalKm !== undefined || a.intervalMonths !== undefined, {
+    message: 'Para una revisión periódica debes indicar un intervalo en kilómetros, en meses, o en ambos',
   });
 
 // ---------------------------------------------------------------------------

@@ -63,6 +63,7 @@ import {
   getUserAlerts,
   getCarAlerts,
   createAlert,
+  updateAlert,
   completeAlert,
   deleteAlert,
 } from './controllers/alertController';
@@ -208,6 +209,7 @@ app.delete('/api/inventory/:id', authMiddleware, deleteInventoryPart);
 app.get('/api/alerts', authMiddleware, getUserAlerts);
 app.get('/api/cars/:carId/alerts', authMiddleware, getCarAlerts);
 app.post('/api/cars/:carId/alerts', authMiddleware, validateBody(alertSchema), createAlert);
+app.put('/api/alerts/:id', authMiddleware, validateBody(alertSchema), updateAlert);
 app.put('/api/alerts/:id/complete', authMiddleware, completeAlert);
 app.delete('/api/alerts/:id', authMiddleware, deleteAlert);
 

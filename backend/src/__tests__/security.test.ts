@@ -9,6 +9,7 @@ import {
   carSchema,
   maintenanceSchema,
   fuelLogSchema,
+  alertSchema,
   sharePermissionSchema,
 } from '@autotrack/shared';
 
@@ -102,6 +103,49 @@ describe('Security & Validation Tests', () => {
       expect(sharePermissionSchema.safeParse({ canEdit: false }).success).toBe(true);
       expect(sharePermissionSchema.safeParse({ canEdit: 'yes' }).success).toBe(false);
       expect(sharePermissionSchema.safeParse({}).success).toBe(false);
+    });
+
+    it('validates alert schema with specific date, mileage and periodic intervals', () => {
+      // Specific mileage + periodic by km
+      expect(
+        alertSchema.safeParse({
+          description: 'Cambio de aceite',
+          targetMileage: 150000,
+          isPeriodic: true,
+          intervalKm: 15000,
+        }).success
+      ).toBe(true);
+
+      // Specific date + periodic by months
+      expect(
+        alertSchema.safeParse({
+          description: 'Revisión anual',
+          targetDate: '2027-06-01',
+          isPeriodic: true,
+          intervalMonths: 12,
+        }).success
+      ).toBe(true);
+
+      // Both date and mileage + periodic by both
+      expect(
+        alertSchema.safeParse({
+          description: 'Revisión completa',
+          targetDate: '2027-06-01',
+          targetMileage: 150000,
+          isPeriodic: true,
+          intervalKm: 15000,
+          intervalMonths: 12,
+        }).success
+      ).toBe(true);
+
+      // Rejects periodic without intervalKm or intervalMonths
+      expect(
+        alertSchema.safeParse({
+          description: 'Revisión sin intervalo',
+          targetMileage: 150000,
+          isPeriodic: true,
+        }).success
+      ).toBe(false);
     });
   });
 

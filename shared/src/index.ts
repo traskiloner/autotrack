@@ -62,6 +62,9 @@ export interface Alert {
   description: string;
   target_date: string | null;
   target_mileage: number | null;
+  is_periodic?: boolean;
+  interval_km?: number | null;
+  interval_months?: number | null;
   is_completed: boolean;
 }
 
@@ -81,6 +84,9 @@ export interface AlertData {
   description: string;
   target_date: string | null;
   target_mileage: number | null;
+  is_periodic?: boolean;
+  interval_km?: number | null;
+  interval_months?: number | null;
   is_completed: boolean;
   brand: string;
   model: string;

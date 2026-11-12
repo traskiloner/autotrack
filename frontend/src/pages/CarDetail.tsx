@@ -128,15 +128,28 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
   const [editOilType, setEditOilType] = useState('');
   const [savingCar, setSavingCar] = useState(false);
 
-  // New Alert Form State
+  // New Alert / Revision Form State
   const [showAlertModal, setShowAlertModal] = useState(false);
+  const [editingAlertId, setEditingAlertId] = useState<number | null>(null);
   const [alertDesc, setAlertDesc] = useState('');
   const [alertTargetDate, setAlertTargetDate] = useState('');
   const [alertTargetMileage, setAlertTargetMileage] = useState('');
+  const [alertIsPeriodic, setAlertIsPeriodic] = useState(false);
+  const [alertIntervalKm, setAlertIntervalKm] = useState('');
+  const [alertIntervalMonths, setAlertIntervalMonths] = useState('');
   const [submittingAlert, setSubmittingAlert] = useState(false);
 
-  // New Fuel Form State
+  // Optional Next Revision Scheduling inside Maintenance Modal
+  const [scheduleNextFromMaint, setScheduleNextFromMaint] = useState(false);
+  const [maintNextDate, setMaintNextDate] = useState('');
+  const [maintNextMileage, setMaintNextMileage] = useState('');
+  const [maintNextIsPeriodic, setMaintNextIsPeriodic] = useState(false);
+  const [maintNextIntervalKm, setMaintNextIntervalKm] = useState('');
+  const [maintNextIntervalMonths, setMaintNextIntervalMonths] = useState('');
+
+  // Fuel Form State (Create & Edit)
   const [showFuelModal, setShowFuelModal] = useState(false);
+  const [editingFuelId, setEditingFuelId] = useState<number | null>(null);
   const [fuelDate, setFuelDate] = useState(new Date().toISOString().split('T')[0]);
   const [fuelMileage, setFuelMileage] = useState(0);
   const [fuelLiters, setFuelLiters] = useState('');
@@ -292,6 +305,8 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
         body: JSON.stringify({
           description: `Cambio de aceite y revisión periódica (cada ${selectedKm.toLocaleString()} km)`,
           targetMileage: targetKm,
+          isPeriodic: true,
+          intervalKm: selectedKm,
         }),
       });
       setAlerts([...alerts, newAlert]);
@@ -308,13 +323,23 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
     }
   }, [activeTab, car, currentUser]);
 
-  useEffect(() => {
-    const l = Number(fuelLiters);
+  const handleFuelLitersChange = (val: string) => {
+    setFuelLiters(val);
+    const l = Number(val);
     const p = Number(fuelPricePerLiter);
     if (l > 0 && p > 0) {
       setFuelTotalCost((l * p).toFixed(2));
     }
-  }, [fuelLiters, fuelPricePerLiter]);
+  };
+
+  const handleFuelPriceChange = (val: string) => {
+    setFuelPricePerLiter(val);
+    const l = Number(fuelLiters);
+    const p = Number(val);
+    if (l > 0 && p > 0) {
+      setFuelTotalCost((l * p).toFixed(2));
+    }
+  };
 
   const handleAddPartRow = () => {
     setParts([...parts, { partName: '', brand: '', partNumber: '', quantity: 1, price: 0 }]);
@@ -432,6 +457,20 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             })),
           }),
         });
+
+        if (scheduleNextFromMaint && (maintNextDate || maintNextMileage)) {
+          await apiFetch(`/api/cars/${carId}/alerts`, {
+            method: 'POST',
+            body: JSON.stringify({
+              description,
+              targetDate: maintNextDate || undefined,
+              targetMileage: maintNextMileage ? Number(maintNextMileage) : undefined,
+              isPeriodic: maintNextIsPeriodic,
+              intervalKm: maintNextIsPeriodic && maintNextIntervalKm ? Number(maintNextIntervalKm) : undefined,
+              intervalMonths: maintNextIsPeriodic && maintNextIntervalMonths ? Number(maintNextIntervalMonths) : undefined,
+            }),
+          });
+        }
       }
 
       // Re-fetch all data to ensure inventory list is synced with new stock and mileage
@@ -448,6 +487,12 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
       setDocumentPath('');
       setChecklist([]);
       setUploadedFileName('');
+      setScheduleNextFromMaint(false);
+      setMaintNextDate('');
+      setMaintNextMileage('');
+      setMaintNextIsPeriodic(false);
+      setMaintNextIntervalKm('');
+      setMaintNextIntervalMonths('');
     } catch (err: any) {
       setError(err.message || 'Error al guardar el mantenimiento');
     } finally {
@@ -469,28 +514,67 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
     }
   };
 
+  const resetAlertModal = () => {
+    setEditingAlertId(null);
+    setAlertDesc('');
+    setAlertTargetDate('');
+    setAlertTargetMileage('');
+    setAlertIsPeriodic(false);
+    setAlertIntervalKm('');
+    setAlertIntervalMonths('');
+  };
+
+  const openNewAlertModal = () => {
+    resetAlertModal();
+    setShowAlertModal(true);
+  };
+
+  const openEditAlertModal = (alert: Alert) => {
+    setEditingAlertId(alert.id);
+    setAlertDesc(alert.description);
+    setAlertTargetDate(alert.target_date ? new Date(alert.target_date).toISOString().split('T')[0] : '');
+    setAlertTargetMileage(
+      alert.target_mileage !== null && alert.target_mileage !== undefined ? String(alert.target_mileage) : ''
+    );
+    setAlertIsPeriodic(Boolean(alert.is_periodic));
+    setAlertIntervalKm(alert.interval_km ? String(alert.interval_km) : '');
+    setAlertIntervalMonths(alert.interval_months ? String(alert.interval_months) : '');
+    setShowAlertModal(true);
+  };
+
   const handleAddAlert = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmittingAlert(true);
     setError(null);
 
     try {
-      const newAlert = await apiFetch(`/api/cars/${carId}/alerts`, {
-        method: 'POST',
-        body: JSON.stringify({
-          description: alertDesc,
-          targetDate: alertTargetDate || undefined,
-          targetMileage: alertTargetMileage ? Number(alertTargetMileage) : undefined,
-        }),
-      });
+      const payload = {
+        description: alertDesc,
+        targetDate: alertTargetDate || undefined,
+        targetMileage: alertTargetMileage !== '' ? Number(alertTargetMileage) : undefined,
+        isPeriodic: alertIsPeriodic,
+        intervalKm: alertIsPeriodic && alertIntervalKm ? Number(alertIntervalKm) : undefined,
+        intervalMonths: alertIsPeriodic && alertIntervalMonths ? Number(alertIntervalMonths) : undefined,
+      };
 
-      setAlerts([newAlert, ...alerts]);
+      if (editingAlertId) {
+        const updatedAlert = await apiFetch(`/api/alerts/${editingAlertId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setAlerts(alerts.map((a) => (a.id === editingAlertId ? updatedAlert : a)));
+      } else {
+        const newAlert = await apiFetch(`/api/cars/${carId}/alerts`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setAlerts([newAlert, ...alerts]);
+      }
+
       setShowAlertModal(false);
-      setAlertDesc('');
-      setAlertTargetDate('');
-      setAlertTargetMileage('');
+      resetAlertModal();
     } catch (err: any) {
-      setError(err.message || 'Error al añadir la alerta');
+      setError(err.message || 'Error al guardar la revisión programada');
     } finally {
       setSubmittingAlert(false);
     }
@@ -502,10 +586,12 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
       const updated = await apiFetch(`/api/alerts/${alertId}/complete`, {
         method: 'PUT',
       });
-      let nextAlerts = alerts.map((a) => (a.id === alertId ? updated : a));
+      const { nextAlert, ...completedAlert } = updated;
+      let nextAlerts = alerts.map((a) => (a.id === alertId ? completedAlert : a));
 
-      // If it is an oil change or periodic maintenance alert, offer to schedule next cycle
-      if (targetAlert && /aceite|revisi[oó]n/i.test(targetAlert.description) && car) {
+      if (nextAlert) {
+        nextAlerts = [nextAlert, ...nextAlerts];
+      } else if (targetAlert && !targetAlert.is_periodic && /aceite|revisi[oó]n/i.test(targetAlert.description) && car) {
         const interval = 15000;
         const nextMileage = car.mileage + interval;
         const scheduleNext = confirm(
@@ -518,6 +604,8 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
               body: JSON.stringify({
                 description: 'Cambio de aceite y revisión periódica (cada 15.000 km)',
                 targetMileage: nextMileage,
+                isPeriodic: true,
+                intervalKm: interval,
               }),
             });
             nextAlerts = [created, ...nextAlerts];
@@ -546,35 +634,67 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
     }
   };
 
+  const openNewFuelModal = () => {
+    setEditingFuelId(null);
+    setFuelDate(new Date().toISOString().split('T')[0]);
+    setFuelMileage(car?.mileage || 0);
+    setFuelLiters('');
+    setFuelPricePerLiter('');
+    setFuelTotalCost('');
+    setFuelIsFull(true);
+    setShowFuelModal(true);
+  };
+
+  const openEditFuelLog = (log: FuelLog) => {
+    setEditingFuelId(log.id);
+    setFuelDate(new Date(log.date).toISOString().split('T')[0]);
+    setFuelMileage(log.mileage);
+    setFuelLiters(String(Number(log.liters)));
+    setFuelPricePerLiter(String(Number(log.price_per_liter)));
+    setFuelTotalCost(Number(log.total_cost).toFixed(2));
+    setFuelIsFull(Boolean(log.is_full_tank));
+    setShowFuelModal(true);
+  };
+
   const handleAddFuelLog = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmittingFuel(true);
     setError(null);
 
     try {
-      await apiFetch(`/api/cars/${carId}/fuel`, {
-        method: 'POST',
-        body: JSON.stringify({
-          date: fuelDate,
-          mileage: Number(fuelMileage),
-          liters: Number(fuelLiters),
-          pricePerLiter: Number(fuelPricePerLiter),
-          totalCost: fuelTotalCost ? Number(fuelTotalCost) : undefined,
-          isFullTank: fuelIsFull,
-        }),
-      });
+      const payload = {
+        date: fuelDate,
+        mileage: Number(fuelMileage),
+        liters: Number(fuelLiters),
+        pricePerLiter: Number(fuelPricePerLiter),
+        totalCost: fuelTotalCost ? Number(fuelTotalCost) : undefined,
+        isFullTank: fuelIsFull,
+      };
+
+      if (editingFuelId) {
+        await apiFetch(`/api/fuel/${editingFuelId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiFetch(`/api/cars/${carId}/fuel`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
 
       // Re-fetch all data to ensure car mileage, fuel logs, and stats are synced
       await fetchData();
 
       setShowFuelModal(false);
+      setEditingFuelId(null);
       setFuelDate(new Date().toISOString().split('T')[0]);
       setFuelLiters('');
       setFuelPricePerLiter('');
       setFuelTotalCost('');
       setFuelIsFull(true);
     } catch (err: any) {
-      setError(err.message || 'Error al añadir el registro de combustible');
+      setError(err.message || 'Error al guardar el registro de combustible');
     } finally {
       setSubmittingFuel(false);
     }
@@ -941,15 +1061,12 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             </button>
           )}
           {activeTab === 'alerts' && canEdit && (
-            <button className="btn-primary" onClick={() => setShowAlertModal(true)}>
-              <Bell size={18} /> Programar Alerta
+            <button className="btn-primary" onClick={openNewAlertModal}>
+              <Bell size={18} /> Programar Revisión / Alerta
             </button>
           )}
           {activeTab === 'fuel' && canEdit && (
-            <button className="btn-primary" onClick={() => {
-              setFuelMileage(car.mileage);
-              setShowFuelModal(true);
-            }} style={{ background: 'var(--success)', boxShadow: '0 4px 15px var(--success-glow)' }}>
+            <button className="btn-primary" onClick={openNewFuelModal} style={{ background: 'var(--success)', boxShadow: '0 4px 15px var(--success-glow)' }}>
               <Fuel size={18} /> Registrar Repostaje
             </button>
           )}
@@ -1286,8 +1403,8 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                     Configura avisos por kilometraje o fecha para recibir avisos proactivos cuando toque cambiar piezas o pasar la ITV.
                   </p>
                   {canEdit && (
-                    <button className="btn-primary" onClick={() => setShowAlertModal(true)}>
-                      + Crear aviso personalizado
+                    <button className="btn-primary" onClick={openNewAlertModal}>
+                      + Programar revisión o aviso
                     </button>
                   )}
                 </div>
@@ -1303,7 +1420,20 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                         {alerts.filter(a => !a.is_completed).map((alert) => {
                           const status = getAlertStatus(alert, car.mileage);
                           const dailyKm = getAverageDailyMileage();
-                          const isOilAlert = /aceite|revisi[oó]n/i.test(alert.description);
+                          const isPeriodicAlert = Boolean(alert.is_periodic) || /aceite|revisi[oó]n/i.test(alert.description);
+                          const periodicParts: string[] = [];
+                          if (alert.interval_km) periodicParts.push(`cada ${alert.interval_km.toLocaleString()} km`);
+                          if (alert.interval_months) {
+                            periodicParts.push(
+                              alert.interval_months % 12 === 0
+                                ? `cada ${alert.interval_months / 12} ${alert.interval_months === 12 ? 'año' : 'años'}`
+                                : `cada ${alert.interval_months} meses`
+                            );
+                          }
+                          const periodicLabel =
+                            periodicParts.length > 0
+                              ? `🔄 Periódica (${periodicParts.join(' y ')})`
+                              : '🔄 Ciclo Periódico';
                           
                           // Predictive estimation calculation
                           let predictionText = '';
@@ -1336,7 +1466,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                                   <span className="alert-status-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase' }}>
                                     {status.label}
                                   </span>
-                                  {isOilAlert && (
+                                  {isPeriodicAlert && (
                                     <span style={{
                                       fontSize: '0.72rem',
                                       padding: '2px 8px',
@@ -1346,7 +1476,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                                       color: 'var(--primary)',
                                       border: '1px solid rgba(138, 43, 226, 0.3)'
                                     }}>
-                                      🔄 Ciclo Periódico
+                                      {periodicLabel}
                                     </span>
                                   )}
                                 </div>
@@ -1356,13 +1486,25 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                                   {alert.target_date && (
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                                       <Calendar size={14} style={{ color: 'var(--text-muted)' }} />
-                                      <span>Fecha Límite: {new Date(alert.target_date).toLocaleDateString('es-ES', { timeZone: 'UTC' })}</span>
+                                      <span>Fecha programada: {new Date(alert.target_date).toLocaleDateString('es-ES', { timeZone: 'UTC' })}</span>
                                     </div>
                                   )}
                                   {alert.target_mileage && (
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                                       <Milestone size={14} style={{ color: 'var(--text-muted)' }} />
-                                      <span>Kilómetros Límite: {alert.target_mileage.toLocaleString()} km</span>
+                                      <span>Kilometraje programado: {alert.target_mileage.toLocaleString()} km</span>
+                                    </div>
+                                  )}
+                                  {alert.is_periodic && (alert.interval_km || alert.interval_months) && (
+                                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                                      Al completarse se renovará automáticamente
+                                      {alert.interval_km && alert.target_mileage
+                                        ? ` a los ${(alert.target_mileage + alert.interval_km).toLocaleString()} km`
+                                        : ''}
+                                      {alert.interval_km && alert.interval_months ? ' y ' : ''}
+                                      {alert.interval_months
+                                        ? ` +${alert.interval_months} meses`
+                                        : ''}.
                                     </div>
                                   )}
                                 </div>
@@ -1386,7 +1528,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                               </div>
 
                               {canEdit && (
-                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '12px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '20px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '12px' }}>
                                   <button 
                                     className="btn-secondary"
                                     style={{ 
@@ -1402,8 +1544,17 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                                   </button>
                                   <button 
                                     className="btn-secondary" 
+                                    style={{ padding: '6px 8px', color: 'var(--text-primary)', background: 'transparent', borderColor: 'transparent' }}
+                                    onClick={() => openEditAlertModal(alert)}
+                                    title="Editar revisión programada"
+                                  >
+                                    <Edit3 size={14} />
+                                  </button>
+                                  <button 
+                                    className="btn-secondary" 
                                     style={{ padding: '6px 8px', color: 'var(--danger)', background: 'transparent', borderColor: 'transparent' }}
                                     onClick={() => handleDeleteAlert(alert.id)}
+                                    title="Eliminar revisión programada"
                                   >
                                     <Trash2 size={14} />
                                   </button>
@@ -1561,7 +1712,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                   <p style={{ maxWidth: '400px', margin: '0 auto 16px', fontSize: '0.9rem' }}>
                     Registra cada carga de gasolina/diésel para calcular con precisión la eficiencia L/100km de tu motor y monitorizar los gastos.
                   </p>
-                  <button className="btn-primary" onClick={() => { setFuelMileage(car.mileage); setShowFuelModal(true); }} style={{ background: 'var(--success)' }}>
+                  <button className="btn-primary" onClick={openNewFuelModal} style={{ background: 'var(--success)' }}>
                     Registrar primer repostaje
                   </button>
                 </div>
@@ -1607,13 +1758,24 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                           </td>
                           {canEdit && (
                             <td style={{ padding: '10px', textAlign: 'right' }}>
-                              <button 
-                                className="btn-secondary"
-                                style={{ padding: '6px', color: 'var(--danger)', background: 'transparent', borderColor: 'transparent' }}
-                                onClick={() => handleDeleteFuelLog(log.id)}
-                              >
-                                <Trash2 size={14} />
-                              </button>
+                              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '4px' }}>
+                                <button 
+                                  className="btn-secondary"
+                                  style={{ padding: '6px', color: 'var(--text-primary)', background: 'transparent', borderColor: 'transparent' }}
+                                  onClick={() => openEditFuelLog(log)}
+                                  title="Editar repostaje"
+                                >
+                                  <Edit3 size={14} />
+                                </button>
+                                <button 
+                                  className="btn-secondary"
+                                  style={{ padding: '6px', color: 'var(--danger)', background: 'transparent', borderColor: 'transparent' }}
+                                  onClick={() => handleDeleteFuelLog(log.id)}
+                                  title="Eliminar repostaje"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
                             </td>
                           )}
                         </tr>
@@ -2284,6 +2446,92 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                 )}
               </div>
 
+              {!editingMaintId && (
+                <div className="glass-card" style={{ padding: '16px', marginTop: '16px', background: 'rgba(138, 43, 226, 0.04)', border: '1px solid rgba(138, 43, 226, 0.2)' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600, marginBottom: scheduleNextFromMaint ? '14px' : 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={scheduleNextFromMaint}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setScheduleNextFromMaint(checked);
+                        if (checked && !maintNextMileage && !maintNextDate) {
+                          setMaintNextMileage(String((Number(mileage) || car.mileage) + 15000));
+                        }
+                      }}
+                    />
+                    <span>🔔 Programar próxima revisión para este mantenimiento</span>
+                  </label>
+
+                  {scheduleNextFromMaint && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div className="form-row">
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                          <label htmlFor="maint-next-date">Fecha específica (Opcional)</label>
+                          <input
+                            type="date"
+                            id="maint-next-date"
+                            className="form-control"
+                            value={maintNextDate}
+                            onChange={(e) => setMaintNextDate(e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                          <label htmlFor="maint-next-mileage">Kilometraje específico (Opcional)</label>
+                          <input
+                            type="number"
+                            id="maint-next-mileage"
+                            className="form-control"
+                            placeholder="Ej. 150000"
+                            value={maintNextMileage}
+                            onChange={(e) => setMaintNextMileage(e.target.value)}
+                            min={0}
+                          />
+                        </div>
+                      </div>
+
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={maintNextIsPeriodic}
+                          onChange={(e) => setMaintNextIsPeriodic(e.target.checked)}
+                        />
+                        <span>🔄 Repetir periódicamente a partir de esa fecha, kilometraje o ambas</span>
+                      </label>
+
+                      {maintNextIsPeriodic && (
+                        <div className="form-row">
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label htmlFor="maint-next-interval-km">Repetir cada (km)</label>
+                            <input
+                              type="number"
+                              id="maint-next-interval-km"
+                              className="form-control"
+                              placeholder="Ej. 15000"
+                              value={maintNextIntervalKm}
+                              onChange={(e) => setMaintNextIntervalKm(e.target.value)}
+                              min={1}
+                            />
+                          </div>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label htmlFor="maint-next-interval-months">Repetir cada (meses)</label>
+                            <input
+                              type="number"
+                              id="maint-next-interval-months"
+                              className="form-control"
+                              placeholder="Ej. 12 (1 año)"
+                              value={maintNextIntervalMonths}
+                              onChange={(e) => setMaintNextIntervalMonths(e.target.value)}
+                              min={1}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '24px' }}>
                 <button type="button" className="btn-secondary" onClick={() => setShowMaintModal(false)}>
                   Cancelar
@@ -2297,14 +2545,20 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
         </div>
       )}
 
-      {/* Add Alert Modal */}
+      {/* Add / Edit Alert (Scheduled Revision) Modal */}
       {showAlertModal && (
-        <div className="modal-overlay" onClick={() => setShowAlertModal(false)}>
-          <div className="glass-card modal-content" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay" onClick={() => { setShowAlertModal(false); resetAlertModal(); }}>
+          <div className="glass-card modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
             <div className="modal-header">
-              <h3>Programar Recordatorio</h3>
-              <button className="modal-close" onClick={() => setShowAlertModal(false)}>×</button>
+              <h3>{editingAlertId ? 'Editar Revisión Programada' : 'Programar Revisión / Recordatorio'}</h3>
+              <button className="modal-close" onClick={() => { setShowAlertModal(false); resetAlertModal(); }}>×</button>
             </div>
+
+            {error && (
+              <div className="glass-card" style={{ borderColor: 'var(--danger)', color: '#ff8a8a', padding: '12px', marginBottom: '16px', fontSize: '0.9rem' }}>
+                <p>{error}</p>
+              </div>
+            )}
 
             <form onSubmit={handleAddAlert}>
               <div style={{ marginBottom: '18px', padding: '12px 14px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(255, 255, 255, 0.05)' }}>
@@ -2317,34 +2571,46 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                     className="btn-secondary"
                     style={{ fontSize: '0.78rem', padding: '5px 10px', borderRadius: '16px' }}
                     onClick={() => {
-                      setAlertDesc('Cambio de aceite y filtro (cada 10.000 km)');
+                      setAlertDesc('Cambio de aceite y filtro');
                       setAlertTargetMileage(String((car?.mileage || 0) + 10000));
                       setAlertTargetDate('');
+                      setAlertIsPeriodic(true);
+                      setAlertIntervalKm('10000');
+                      setAlertIntervalMonths('');
                     }}
                   >
-                    🛢️ Aceite (10.000 km)
+                    🛢️ Aceite (cada 10.000 km)
                   </button>
                   <button
                     type="button"
                     className="btn-secondary"
                     style={{ fontSize: '0.78rem', padding: '5px 10px', borderRadius: '16px' }}
                     onClick={() => {
-                      setAlertDesc('Cambio de aceite y revisión periódica (cada 15.000 km)');
-                      setAlertTargetMileage(String((car?.mileage || 0) + 15000));
-                      setAlertTargetDate('');
-                    }}
-                  >
-                    🛢️ Aceite (15.000 km)
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ fontSize: '0.78rem', padding: '5px 10px', borderRadius: '16px' }}
-                    onClick={() => {
-                      setAlertDesc('Revisión general y niveles anual');
+                      setAlertDesc('Cambio de aceite y revisión periódica');
                       const nextYear = new Date();
                       nextYear.setFullYear(nextYear.getFullYear() + 1);
                       setAlertTargetDate(nextYear.toISOString().split('T')[0]);
+                      setAlertTargetMileage(String((car?.mileage || 0) + 15000));
+                      setAlertIsPeriodic(true);
+                      setAlertIntervalKm('15000');
+                      setAlertIntervalMonths('12');
+                    }}
+                  >
+                    🛢️ Aceite (15.000 km o 1 año)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: '0.78rem', padding: '5px 10px', borderRadius: '16px' }}
+                    onClick={() => {
+                      setAlertDesc('Revisión general anual');
+                      const nextYear = new Date();
+                      nextYear.setFullYear(nextYear.getFullYear() + 1);
+                      setAlertTargetDate(nextYear.toISOString().split('T')[0]);
+                      setAlertTargetMileage('');
+                      setAlertIsPeriodic(true);
+                      setAlertIntervalKm('');
+                      setAlertIntervalMonths('12');
                     }}
                   >
                     🔍 Revisión Anual
@@ -2358,6 +2624,10 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                       const nextYear = new Date();
                       nextYear.setFullYear(nextYear.getFullYear() + 1);
                       setAlertTargetDate(nextYear.toISOString().split('T')[0]);
+                      setAlertTargetMileage('');
+                      setAlertIsPeriodic(true);
+                      setAlertIntervalKm('');
+                      setAlertIntervalMonths('12');
                     }}
                   >
                     🛡️ ITV Oficial
@@ -2366,51 +2636,215 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
               </div>
 
               <div className="form-group">
-                <label htmlFor="alert-desc">Descripción del recordatorio *</label>
+                <label htmlFor="alert-desc">Revisión en concreto / Descripción *</label>
                 <input
                   type="text"
                   id="alert-desc"
                   className="form-control"
-                  placeholder="Ej. Cambio de pastillas de freno, ITV, Revisión anual"
+                  placeholder="Ej. Cambio de aceite, Correa de distribución, Pastillas de freno, ITV..."
                   value={alertDesc}
                   onChange={(e) => setAlertDesc(e.target.value)}
                   required
                 />
               </div>
 
-              <div className="form-group">
-                <label htmlFor="alert-date">Fecha Límite (Opcional)</label>
-                <input
-                  type="date"
-                  id="alert-date"
-                  className="form-control"
-                  value={alertTargetDate}
-                  onChange={(e) => setAlertTargetDate(e.target.value)}
-                />
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="alert-date">Fecha específica (Opcional)</label>
+                  <input
+                    type="date"
+                    id="alert-date"
+                    className="form-control"
+                    value={alertTargetDate}
+                    onChange={(e) => setAlertTargetDate(e.target.value)}
+                  />
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                    {[
+                      { label: '+6 meses', months: 6 },
+                      { label: '+1 año', months: 12 },
+                      { label: '+2 años', months: 24 },
+                    ].map((s) => (
+                      <button
+                        key={s.months}
+                        type="button"
+                        className="btn-secondary"
+                        style={{ fontSize: '0.72rem', padding: '2px 8px', borderRadius: '12px' }}
+                        onClick={() => {
+                          const d = new Date();
+                          d.setMonth(d.getMonth() + s.months);
+                          setAlertTargetDate(d.toISOString().split('T')[0]);
+                        }}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="alert-mileage">Kilometraje específico (Opcional)</label>
+                  <input
+                    type="number"
+                    id="alert-mileage"
+                    className="form-control"
+                    placeholder={`Actual: ${car.mileage.toLocaleString()} km`}
+                    value={alertTargetMileage}
+                    onChange={(e) => setAlertTargetMileage(e.target.value)}
+                    min={0}
+                  />
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                    {[10000, 15000, 30000].map((kmAdd) => (
+                      <button
+                        key={kmAdd}
+                        type="button"
+                        className="btn-secondary"
+                        style={{ fontSize: '0.72rem', padding: '2px 8px', borderRadius: '12px' }}
+                        onClick={() => setAlertTargetMileage(String((car?.mileage || 0) + kmAdd))}
+                      >
+                        +{(kmAdd / 1000).toFixed(0)}k km
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
-              <div className="form-group">
-                <label htmlFor="alert-mileage">Kilómetros Límite (Opcional)</label>
-                <input
-                  type="number"
-                  id="alert-mileage"
-                  className="form-control"
-                  placeholder="Ej. 150000"
-                  value={alertTargetMileage}
-                  onChange={(e) => setAlertTargetMileage(e.target.value)}
-                  min={0}
-                />
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  El recordatorio se activará si el coche supera este kilometraje.
-                </span>
+              <span style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '-6px', marginBottom: '16px' }}>
+                Puedes indicar una fecha específica, un kilometraje específico, o ambos (saltará el aviso con lo que ocurra primero).
+              </span>
+
+              {/* Periodic Revision Section */}
+              <div
+                className="glass-card"
+                style={{
+                  padding: '16px',
+                  marginBottom: '16px',
+                  background: alertIsPeriodic ? 'rgba(138, 43, 226, 0.08)' : 'rgba(255, 255, 255, 0.02)',
+                  border: `1px solid ${alertIsPeriodic ? 'rgba(138, 43, 226, 0.35)' : 'rgba(255, 255, 255, 0.08)'}`,
+                }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600, marginBottom: alertIsPeriodic ? '14px' : 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={alertIsPeriodic}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setAlertIsPeriodic(checked);
+                      if (checked && !alertIntervalKm && !alertIntervalMonths) {
+                        if (alertTargetMileage) setAlertIntervalKm('15000');
+                        if (alertTargetDate) setAlertIntervalMonths('12');
+                        if (!alertTargetMileage && !alertTargetDate) setAlertIntervalKm('15000');
+                      }
+                    }}
+                  />
+                  <span>🔄 Hacer esta revisión periódica a partir de la fecha o kilometraje indicados (o ambas)</span>
+                </label>
+
+                {alertIsPeriodic && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    <div className="form-row">
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="alert-interval-km">Repetir cada X kilómetros</label>
+                        <input
+                          type="number"
+                          id="alert-interval-km"
+                          className="form-control"
+                          placeholder="Ej. 15000 (dejar vacío si solo es por fecha)"
+                          value={alertIntervalKm}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAlertIntervalKm(val);
+                            if (val && Number(val) > 0 && !alertTargetMileage && car) {
+                              setAlertTargetMileage(String(car.mileage + Number(val)));
+                            }
+                          }}
+                          min={1}
+                        />
+                        <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                          {[10000, 15000, 20000, 30000].map((kmVal) => (
+                            <button
+                              key={kmVal}
+                              type="button"
+                              className={`btn ${Number(alertIntervalKm) === kmVal ? 'btn-primary' : 'btn-secondary'}`}
+                              style={{ fontSize: '0.72rem', padding: '2px 8px', borderRadius: '12px' }}
+                              onClick={() => {
+                                setAlertIntervalKm(String(kmVal));
+                                if (!alertTargetMileage && car) {
+                                  setAlertTargetMileage(String(car.mileage + kmVal));
+                                }
+                              }}
+                            >
+                              Cada {(kmVal / 1000).toFixed(0)}k km
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="alert-interval-months">Repetir cada X meses</label>
+                        <input
+                          type="number"
+                          id="alert-interval-months"
+                          className="form-control"
+                          placeholder="Ej. 12 (dejar vacío si solo es por km)"
+                          value={alertIntervalMonths}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAlertIntervalMonths(val);
+                            if (val && Number(val) > 0 && !alertTargetDate) {
+                              const d = new Date();
+                              d.setMonth(d.getMonth() + Number(val));
+                              setAlertTargetDate(d.toISOString().split('T')[0]);
+                            }
+                          }}
+                          min={1}
+                        />
+                        <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                          {[
+                            { label: '6 meses', val: 6 },
+                            { label: '1 año (12m)', val: 12 },
+                            { label: '2 años (24m)', val: 24 },
+                          ].map((mOpt) => (
+                            <button
+                              key={mOpt.val}
+                              type="button"
+                              className={`btn ${Number(alertIntervalMonths) === mOpt.val ? 'btn-primary' : 'btn-secondary'}`}
+                              style={{ fontSize: '0.72rem', padding: '2px 8px', borderRadius: '12px' }}
+                              onClick={() => {
+                                setAlertIntervalMonths(String(mOpt.val));
+                                if (!alertTargetDate) {
+                                  const d = new Date();
+                                  d.setMonth(d.getMonth() + mOpt.val);
+                                  setAlertTargetDate(d.toISOString().split('T')[0]);
+                                }
+                              }}
+                            >
+                              {mOpt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', background: 'rgba(0,0,0,0.2)', padding: '10px 12px', borderRadius: '8px' }}>
+                      💡 Al marcar la revisión como completada, se programará automáticamente la siguiente a partir de
+                      {alertIntervalKm && alertIntervalMonths
+                        ? ` los kilómetros (+${Number(alertIntervalKm).toLocaleString()} km) y la fecha (+${alertIntervalMonths} meses) indicados.`
+                        : alertIntervalKm
+                        ? `l kilometraje indicado (+${Number(alertIntervalKm).toLocaleString()} km).`
+                        : alertIntervalMonths
+                        ? ` la fecha indicada (+${alertIntervalMonths} meses).`
+                        : 'l intervalo que indiques.'}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '24px' }}>
-                <button type="button" className="btn-secondary" onClick={() => setShowAlertModal(false)}>
+                <button type="button" className="btn-secondary" onClick={() => { setShowAlertModal(false); resetAlertModal(); }}>
                   Cancelar
                 </button>
                 <button type="submit" className="btn-primary" disabled={submittingAlert}>
-                  {submittingAlert ? 'Programar...' : 'Programar Alerta'}
+                  {submittingAlert ? 'Guardando...' : (editingAlertId ? 'Guardar Cambios' : 'Programar Revisión')}
                 </button>
               </div>
             </form>
@@ -2418,14 +2852,20 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
         </div>
       )}
 
-      {/* Add Fuel Log Modal */}
+      {/* Add / Edit Fuel Log Modal */}
       {showFuelModal && (
-        <div className="modal-overlay" onClick={() => setShowFuelModal(false)}>
+        <div className="modal-overlay" onClick={() => { setShowFuelModal(false); setEditingFuelId(null); }}>
           <div className="glass-card modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Registrar Repostaje</h3>
-              <button className="modal-close" onClick={() => setShowFuelModal(false)}>×</button>
+              <h3>{editingFuelId ? 'Editar Repostaje' : 'Registrar Repostaje'}</h3>
+              <button className="modal-close" onClick={() => { setShowFuelModal(false); setEditingFuelId(null); }}>×</button>
             </div>
+
+            {error && (
+              <div className="glass-card" style={{ borderColor: 'var(--danger)', color: '#ff8a8a', padding: '12px', marginBottom: '16px', fontSize: '0.9rem' }}>
+                <p>{error}</p>
+              </div>
+            )}
 
             <form onSubmit={handleAddFuelLog}>
               <div className="form-group">
@@ -2441,7 +2881,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
               </div>
 
               <div className="form-group">
-                <label htmlFor="fuel-mileage">Kilometraje Actual (km) *</label>
+                <label htmlFor="fuel-mileage">Kilometraje (km) *</label>
                 <input
                   type="number"
                   id="fuel-mileage"
@@ -2451,7 +2891,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                   min={0}
                   required
                 />
-                {car && fuelMileage < car.mileage && (
+                {car && !editingFuelId && fuelMileage < car.mileage && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--warning)', fontSize: '0.78rem', marginTop: '4px' }}>
                     <AlertTriangle size={12} />
                     <span>El kilometraje introducido es menor que el kilometraje actual ({car.mileage.toLocaleString()} km).</span>
@@ -2469,7 +2909,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                     className="form-control"
                     placeholder="0.00"
                     value={fuelLiters}
-                    onChange={(e) => setFuelLiters(e.target.value)}
+                    onChange={(e) => handleFuelLitersChange(e.target.value)}
                     required
                   />
                 </div>
@@ -2483,7 +2923,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                     className="form-control"
                     placeholder="0.000"
                     value={fuelPricePerLiter}
-                    onChange={(e) => setFuelPricePerLiter(e.target.value)}
+                    onChange={(e) => handleFuelPriceChange(e.target.value)}
                     required
                   />
                 </div>
@@ -2518,11 +2958,11 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
               </div>
 
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '24px' }}>
-                <button type="button" className="btn-secondary" onClick={() => setShowFuelModal(false)}>
+                <button type="button" className="btn-secondary" onClick={() => { setShowFuelModal(false); setEditingFuelId(null); }}>
                   Cancelar
                 </button>
                 <button type="submit" className="btn-primary" disabled={submittingFuel} style={{ background: 'var(--success)', boxShadow: '0 4px 15px var(--success-glow)' }}>
-                  {submittingFuel ? 'Registrando...' : 'Registrar Repostaje'}
+                  {submittingFuel ? 'Guardando...' : (editingFuelId ? 'Guardar Cambios' : 'Registrar Repostaje')}
                 </button>
               </div>
             </form>

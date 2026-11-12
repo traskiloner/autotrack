@@ -197,6 +197,20 @@ export async function updateFuelLog(req: AuthenticatedRequest, res: Response) {
           where: { id: logCheck.car_id },
           data: { mileage: input.mileage },
         });
+      } else if (input.mileage < logCheck.mileage && (logCheck.car.mileage || 0) === logCheck.mileage) {
+        const [fuelMax, maintMax] = await Promise.all([
+          tx.fuelLog.aggregate({ where: { car_id: logCheck.car_id }, _max: { mileage: true } }),
+          tx.maintenance.aggregate({ where: { car_id: logCheck.car_id }, _max: { mileage: true } }),
+        ]);
+        const candidates = [fuelMax._max.mileage, maintMax._max.mileage].filter(
+          (v): v is number => typeof v === 'number'
+        );
+        if (candidates.length > 0) {
+          await tx.car.update({
+            where: { id: logCheck.car_id },
+            data: { mileage: Math.max(...candidates) },
+          });
+        }
       }
 
       return log;

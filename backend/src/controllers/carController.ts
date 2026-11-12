@@ -129,6 +129,8 @@ export async function createCar(req: AuthenticatedRequest, res: Response) {
         car_id: car.id,
         description: 'Cambio de aceite y revisión periódica (cada 15.000 km)',
         target_mileage: baseMileage + 15000,
+        is_periodic: true,
+        interval_km: 15000,
       },
     }).catch((alertErr) => {
       logger.error({ alertErr }, 'Error creating default oil change alert');

@@ -135,14 +135,17 @@ model Part {
 }
 
 model MaintenanceAlert {
-  id             Int       @id @default(autoincrement())
-  car_id         Int
-  description    String    @db.VarChar(255)
-  target_date    DateTime? @db.Date
-  target_mileage Int?
-  is_completed   Boolean?  @default(false)
-  created_at     DateTime? @default(now()) @db.Timestamp()
-  car            Car       @relation(fields: [car_id], references: [id], onDelete: Cascade)
+  id              Int       @id @default(autoincrement())
+  car_id          Int
+  description     String    @db.VarChar(255)
+  target_date     DateTime? @db.Date
+  target_mileage  Int?
+  is_periodic     Boolean   @default(false)
+  interval_km     Int?
+  interval_months Int?
+  is_completed    Boolean?  @default(false)
+  created_at      DateTime? @default(now()) @db.Timestamp()
+  car             Car       @relation(fields: [car_id], references: [id], onDelete: Cascade)
 
   @@index([car_id])
   @@map("maintenance_alerts")
