@@ -12,15 +12,19 @@ import {
   registerSchema,
   loginSchema,
   refreshSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
   updateProfileSchema,
   carSchema,
   carUpdateSchema,
+  publicBookShareConfigSchema,
   shareCarSchema,
   maintenanceSchema,
   inventoryPartSchema,
   inventoryPartUpdateSchema,
   alertSchema,
   fuelLogSchema,
+  fixedExpenseSchema,
   adminCreateUserSchema,
   adminUpdateUserSchema,
   transferCarSchema,
@@ -34,6 +38,8 @@ import {
   sendTestEmailHandler,
   refresh,
   deleteAccount,
+  forgotPassword,
+  resetPassword,
 } from './controllers/authController';
 import {
   getCars,
@@ -45,6 +51,8 @@ import {
   shareCar,
   unshareCar,
   updateCarShare,
+  configurePublicCarBook,
+  getPublicCarBook,
 } from './controllers/carController';
 import {
   getMaintenances,
@@ -74,6 +82,14 @@ import {
   updateFuelLog,
   deleteFuelLog,
 } from './controllers/fuelController';
+import {
+  getAllFixedExpenses,
+  getCarFixedExpenses,
+  createFixedExpense,
+  updateFixedExpense,
+  deleteFixedExpense,
+} from './controllers/expenseController';
+import { startAlertNotificationScheduler } from './services/alertNotificationScheduler';
 import { authMiddleware, adminMiddleware } from './middlewares/auth';
 import {
   checkAdminSetup,
@@ -148,6 +164,14 @@ const uploadLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const publicBookLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  message: { message: 'Demasiadas consultas al libro de mantenimiento público.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Secure document viewing endpoint with authentication check
 app.get('/uploads/:filename', serveUploadedFile);
 
@@ -166,6 +190,8 @@ app.get('/health', async (_req, res) => {
 app.post('/api/auth/register', authLimiter, validateBody(registerSchema), register);
 app.post('/api/auth/login', authLimiter, validateBody(loginSchema), login);
 app.post('/api/auth/refresh', refreshLimiter, validateBody(refreshSchema), refresh);
+app.post('/api/auth/forgot-password', authLimiter, validateBody(forgotPasswordSchema), forgotPassword);
+app.post('/api/auth/reset-password', authLimiter, validateBody(resetPasswordSchema), resetPassword);
 app.put('/api/users/profile', authMiddleware, validateBody(updateProfileSchema), updateProfile);
 app.delete('/api/users/profile', authMiddleware, deleteAccount);
 app.post('/api/users/test-email', authLimiter, authMiddleware, adminMiddleware, sendTestEmailHandler);
@@ -191,6 +217,8 @@ app.get('/api/cars/:carId/shares', authMiddleware, getCarShares);
 app.post('/api/cars/:carId/share', authMiddleware, validateBody(shareCarSchema), shareCar);
 app.put('/api/cars/:carId/share/:userId', authMiddleware, validateBody(sharePermissionSchema), updateCarShare);
 app.delete('/api/cars/:carId/share/:userId', authMiddleware, unshareCar);
+app.put('/api/cars/:carId/public-book', authMiddleware, validateBody(publicBookShareConfigSchema), configurePublicCarBook);
+app.get('/api/public/car/:token', publicBookLimiter, getPublicCarBook);
 
 // Maintenance Routes
 app.get('/api/maintenances', authMiddleware, getAllMaintenances);
@@ -219,6 +247,13 @@ app.post('/api/cars/:carId/fuel', authMiddleware, validateBody(fuelLogSchema), c
 app.put('/api/fuel/:id', authMiddleware, validateBody(fuelLogSchema), updateFuelLog);
 app.delete('/api/fuel/:id', authMiddleware, deleteFuelLog);
 
+// Fixed Expenses (TCO) Routes
+app.get('/api/expenses', authMiddleware, getAllFixedExpenses);
+app.get('/api/cars/:carId/expenses', authMiddleware, getCarFixedExpenses);
+app.post('/api/cars/:carId/expenses', authMiddleware, validateBody(fixedExpenseSchema), createFixedExpense);
+app.put('/api/expenses/:id', authMiddleware, validateBody(fixedExpenseSchema), updateFixedExpense);
+app.delete('/api/expenses/:id', authMiddleware, deleteFixedExpense);
+
 // Upload Route
 app.post('/api/upload', authMiddleware, uploadLimiter, upload.single('file'), handleUpload);
 
@@ -246,6 +281,7 @@ let server: any = null;
 async function startServer() {
   try {
     await initDb();
+    startAlertNotificationScheduler();
     server = app.listen(PORT, () => {
       logger.info(`Server running on port ${PORT} in ${config.nodeEnv} mode`);
     });

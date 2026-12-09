@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { ArrowLeft, Plus, Trash2, Calendar, Milestone, Coins, Layers, Wrench, AlertTriangle, Loader2, Check, Bell, BellOff, Fuel, Droplet, TrendingUp, X, FileText, Edit3, Eye, Shield, Clock } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, Calendar, Milestone, Coins, Layers, Wrench, AlertTriangle, Loader2, Check, Bell, BellOff, Fuel, Droplet, TrendingUp, X, FileText, Edit3, Eye, Shield, Clock, Camera, Share2, Copy, ExternalLink } from 'lucide-react';
 import type {
   Maintenance,
   CarData,
   Alert,
   InventoryPart,
   FuelLog,
+  FixedExpense,
   CarShareUser,
 } from '@autotrack/shared';
 import {
@@ -14,6 +15,9 @@ import {
   evaluateAlertRemaining,
   getNextVehicleRevisionSummary,
 } from '@autotrack/shared/maintenanceSummary';
+import { buildAuthenticatedFileUrl } from '../lib/mediaUrl';
+import { pickOrCaptureImage, scanReceiptImageFile } from '../lib/cameraOcr';
+import { exportOrPrintMaintenanceReport } from '../lib/pdfReport';
 
 interface CarDetailProps {
   carId: number;
@@ -86,11 +90,24 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [inventoryParts, setInventoryParts] = useState<InventoryPart[]>([]);
   const [fuelLogs, setFuelLogs] = useState<FuelLog[]>([]);
+  const [fixedExpenses, setFixedExpenses] = useState<FixedExpense[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Tab State
-  const [activeTab, setActiveTab] = useState<'maintenance' | 'alerts' | 'fuel' | 'share'>('maintenance');
+  const [activeTab, setActiveTab] = useState<'maintenance' | 'alerts' | 'fuel' | 'expenses' | 'share'>('maintenance');
+
+  // Public Digital Maintenance Book States
+  const [publicBookHidePrices, setPublicBookHidePrices] = useState(false);
+  const [publicBookExpiresDays, setPublicBookExpiresDays] = useState<string>('');
+  const [savingPublicBook, setSavingPublicBook] = useState(false);
+  const [copiedPublicLink, setCopiedPublicLink] = useState(false);
+
+  // Camera OCR Scanner Status
+  const [ocrStatus, setOcrStatus] = useState<string | null>(null);
+
+  // Alert -> Maintenance 1-step completion link
+  const [completingAlertId, setCompletingAlertId] = useState<number | null>(null);
 
   // Sharing States
   const [shares, setShares] = useState<CarShareUser[]>([]);
@@ -138,7 +155,21 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
   const [editVin, setEditVin] = useState('');
   const [editTireSize, setEditTireSize] = useState('');
   const [editOilType, setEditOilType] = useState('');
+  const [editImagePath, setEditImagePath] = useState<string | null>(null);
+  const [uploadingCarPhoto, setUploadingCarPhoto] = useState(false);
   const [savingCar, setSavingCar] = useState(false);
+
+  // Fixed Expense (TCO) Form States
+  const [showExpenseModal, setShowExpenseModal] = useState(false);
+  const [editingExpenseId, setEditingExpenseId] = useState<number | null>(null);
+  const [expenseCategory, setExpenseCategory] = useState('Seguro');
+  const [expenseDesc, setExpenseDesc] = useState('');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expenseDate, setExpenseDate] = useState(new Date().toISOString().split('T')[0]);
+  const [expenseValidUntil, setExpenseValidUntil] = useState('');
+  const [expenseDocPath, setExpenseDocPath] = useState('');
+  const [uploadingExpenseDoc, setUploadingExpenseDoc] = useState(false);
+  const [submittingExpense, setSubmittingExpense] = useState(false);
 
   // New Alert / Revision Form State
   const [showAlertModal, setShowAlertModal] = useState(false);
@@ -190,6 +221,10 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
 
       const fuelData = await apiFetch(`/api/cars/${carId}/fuel`);
       setFuelLogs(fuelData);
+
+      const expensesData = await apiFetch(`/api/cars/${carId}/expenses`).catch(() => []);
+      setFixedExpenses(expensesData);
+      setPublicBookHidePrices(Boolean(carData.public_share_hide_prices));
     } catch (err: any) {
       setError(err.message || 'Error al cargar los detalles del coche');
     } finally {
@@ -213,6 +248,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
     setEditVin(car.vin || '');
     setEditTireSize(car.tire_size || '');
     setEditOilType(car.oil_type || '');
+    setEditImagePath(car.image_path || null);
     setShowEditCarModal(true);
   };
 
@@ -235,6 +271,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
           vin: editVin,
           tireSize: editTireSize,
           oilType: editOilType,
+          imagePath: editImagePath ?? '',
         }),
       });
 
@@ -402,11 +439,73 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
   };
 
   const handlePrintPDF = () => {
-    window.print();
+    if (!car) return;
+    exportOrPrintMaintenanceReport({
+      car: {
+        brand: car.brand,
+        model: car.model,
+        year: car.year,
+        license_plate: car.license_plate,
+        color: car.color,
+        mileage: car.mileage,
+        engine_code: car.engine_code,
+        vin: car.vin,
+        tire_size: car.tire_size,
+        oil_type: car.oil_type,
+        image_path: car.image_path,
+      },
+      hide_prices: false,
+      generated_at: new Date().toISOString(),
+      maintenances: maintenances.map((m) => ({
+        id: m.id,
+        description: m.description,
+        details: m.details || null,
+        mileage: m.mileage,
+        cost: Number(m.cost),
+        date: m.date,
+        category: m.category || 'Otros',
+        checklist: Array.isArray(m.checklist) ? m.checklist : [],
+        parts: (m.parts || []).map((p) => ({
+          id: p.id,
+          part_name: p.part_name,
+          brand: p.brand,
+          part_number: p.part_number,
+          quantity: p.quantity,
+          price: Number(p.price),
+        })),
+      })),
+    });
+  };
+
+  const inferCategoryFromDescription = (desc: string): string => {
+    if (/aceite|filtro/i.test(desc)) return 'Aceite y Filtros';
+    if (/freno|pastilla|disco/i.test(desc)) return 'Frenos';
+    if (/neum[aá]tico|rueda/i.test(desc)) return 'Neumáticos';
+    if (/revisi[oó]n|itv|anual/i.test(desc)) return 'Revisión Anual';
+    if (/motor|correa|distribuci[oó]n|buj[ií]a|embrague/i.test(desc)) return 'Motor';
+    return 'Otros';
+  };
+
+  const openCompleteAlertIntoMaintenance = (alertItem: Alert) => {
+    setEditingMaintId(null);
+    setCompletingAlertId(alertItem.id);
+    setDescription(alertItem.description);
+    setDetails('');
+    setDate(new Date().toISOString().split('T')[0]);
+    setMileage(car?.mileage || alertItem.target_mileage || 0);
+    setCost(0);
+    setParts([]);
+    setCategory(inferCategoryFromDescription(alertItem.description));
+    setDocumentPath('');
+    setChecklist([]);
+    setUploadedFileName('');
+    setScheduleNextFromMaint(false);
+    setShowMaintModal(true);
   };
 
   const openEditMaintenance = (maint: Maintenance) => {
     setEditingMaintId(maint.id);
+    setCompletingAlertId(null);
     setDescription(maint.description);
     setDetails(maint.details || '');
     setMileage(maint.mileage);
@@ -421,6 +520,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
       partNumber: p.part_number || '',
       quantity: p.quantity,
       price: p.price,
+      inventoryPartId: p.inventory_part_id || undefined,
     })));
     setShowMaintModal(true);
   };
@@ -431,6 +531,14 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
     setError(null);
 
     const filteredParts = parts.filter((p) => p.partName.trim() !== '');
+    const formattedParts = filteredParts.map((p) => ({
+      partName: p.partName,
+      brand: p.brand,
+      partNumber: p.partNumber,
+      quantity: Number(p.quantity),
+      price: Number(p.price),
+      inventoryPartId: p.inventoryPartId,
+    }));
 
     try {
       if (editingMaintId) {
@@ -445,6 +553,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             category,
             documentPath,
             checklist,
+            parts: formattedParts,
           }),
         });
       } else {
@@ -459,16 +568,15 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             category,
             documentPath,
             checklist,
-            parts: filteredParts.map(p => ({
-              partName: p.partName,
-              brand: p.brand,
-              partNumber: p.partNumber,
-              quantity: Number(p.quantity),
-              price: Number(p.price),
-              inventoryPartId: p.inventoryPartId,
-            })),
+            parts: formattedParts,
           }),
         });
+
+        if (completingAlertId) {
+          await apiFetch(`/api/alerts/${completingAlertId}/complete`, {
+            method: 'PUT',
+          }).catch(() => {});
+        }
 
         if (scheduleNextFromMaint && (maintNextDate || maintNextMileage)) {
           await apiFetch(`/api/cars/${carId}/alerts`, {
@@ -490,6 +598,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
 
       setShowMaintModal(false);
       setEditingMaintId(null);
+      setCompletingAlertId(null);
       setDescription('');
       setDetails('');
       setDate(new Date().toISOString().split('T')[0]);
@@ -648,6 +757,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
 
   const openNewFuelModal = () => {
     setEditingFuelId(null);
+    setOcrStatus(null);
     setFuelDate(new Date().toISOString().split('T')[0]);
     setFuelMileage(car?.mileage || 0);
     setFuelLiters('');
@@ -655,6 +765,208 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
     setFuelTotalCost('');
     setFuelIsFull(true);
     setShowFuelModal(true);
+  };
+
+  const handleScanFuelTicket = async () => {
+    const file = await pickOrCaptureImage();
+    if (!file) return;
+    try {
+      setOcrStatus('Iniciando lectura del ticket...');
+      const { parsed } = await scanReceiptImageFile(file, setOcrStatus);
+      let fieldsFound = 0;
+      if (parsed.date) {
+        setFuelDate(parsed.date);
+        fieldsFound++;
+      }
+      if (parsed.liters) {
+        setFuelLiters(String(parsed.liters));
+        fieldsFound++;
+      }
+      if (parsed.pricePerLiter) {
+        setFuelPricePerLiter(String(parsed.pricePerLiter));
+        fieldsFound++;
+      }
+      if (parsed.totalCost) {
+        setFuelTotalCost(parsed.totalCost.toFixed(2));
+        fieldsFound++;
+      }
+      if (parsed.mileage && (!car || parsed.mileage >= car.mileage)) {
+        setFuelMileage(parsed.mileage);
+        fieldsFound++;
+      }
+      setOcrStatus(
+        fieldsFound > 0
+          ? `✓ Ticket escaneado (${fieldsFound} ${fieldsFound === 1 ? 'campo detectado' : 'campos detectados'}). Revisa los valores antes de guardar.`
+          : 'No se pudieron detectar cifras claras en la imagen. Puedes rellenarlas manualmente.'
+      );
+    } catch (err: any) {
+      setOcrStatus('No se pudo analizar el ticket con OCR: ' + (err.message || 'error desconocido'));
+    }
+  };
+
+  const handleScanMaintenanceInvoice = async () => {
+    const file = await pickOrCaptureImage();
+    if (!file) return;
+    setUploadingFile(true);
+    setOcrStatus('Subiendo imagen de factura...');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const uploadRes = await apiFetch('/api/upload', { method: 'POST', body: fd });
+      setDocumentPath(uploadRes.filePath);
+      setUploadedFileName(file.name);
+
+      const { parsed } = await scanReceiptImageFile(file, setOcrStatus);
+      const detected: string[] = [];
+      if (parsed.date) {
+        setDate(parsed.date);
+        detected.push('fecha');
+      }
+      if (parsed.totalCost && (!cost || cost === 0)) {
+        setCost(parsed.totalCost);
+        detected.push('coste total');
+      }
+      if (parsed.mileage) {
+        setMileage(parsed.mileage);
+        detected.push('kilometraje');
+      }
+      setOcrStatus(
+        detected.length > 0
+          ? `✓ Factura adjuntada y detectado: ${detected.join(', ')}.`
+          : '✓ Factura adjuntada correctamente.'
+      );
+    } catch (err: any) {
+      setOcrStatus('Error al procesar la factura: ' + (err.message || 'error desconocido'));
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  const openNewExpenseModal = () => {
+    setEditingExpenseId(null);
+    setExpenseCategory('Seguro');
+    setExpenseDesc('');
+    setExpenseAmount('');
+    setExpenseDate(new Date().toISOString().split('T')[0]);
+    const nextYear = new Date();
+    nextYear.setFullYear(nextYear.getFullYear() + 1);
+    setExpenseValidUntil(nextYear.toISOString().split('T')[0]);
+    setExpenseDocPath('');
+    setShowExpenseModal(true);
+  };
+
+  const openEditExpenseModal = (exp: FixedExpense) => {
+    setEditingExpenseId(exp.id);
+    setExpenseCategory(exp.category || 'Seguro');
+    setExpenseDesc(exp.description);
+    setExpenseAmount(String(Number(exp.amount)));
+    setExpenseDate(new Date(exp.date).toISOString().split('T')[0]);
+    setExpenseValidUntil(exp.valid_until ? new Date(exp.valid_until).toISOString().split('T')[0] : '');
+    setExpenseDocPath(exp.document_path || '');
+    setShowExpenseModal(true);
+  };
+
+  const handleSaveExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmittingExpense(true);
+    setError(null);
+    try {
+      const payload = {
+        category: expenseCategory,
+        description: expenseDesc,
+        amount: Number(expenseAmount),
+        date: expenseDate,
+        validUntil: expenseValidUntil || null,
+        documentPath: expenseDocPath || '',
+      };
+      if (editingExpenseId) {
+        const updated = await apiFetch(`/api/expenses/${editingExpenseId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setFixedExpenses(fixedExpenses.map((item) => (item.id === editingExpenseId ? updated : item)));
+      } else {
+        const created = await apiFetch(`/api/cars/${carId}/expenses`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setFixedExpenses([created, ...fixedExpenses]);
+      }
+      setShowExpenseModal(false);
+      setEditingExpenseId(null);
+    } catch (err: any) {
+      setError(err.message || 'Error al guardar el gasto fijo');
+    } finally {
+      setSubmittingExpense(false);
+    }
+  };
+
+  const handleDeleteExpense = async (expenseId: number) => {
+    if (!confirm('¿Deseas eliminar este gasto fijo?')) return;
+    try {
+      await apiFetch(`/api/expenses/${expenseId}`, { method: 'DELETE' });
+      setFixedExpenses(fixedExpenses.filter((item) => item.id !== expenseId));
+    } catch (err: any) {
+      alert(err.message || 'Error al eliminar el gasto fijo');
+    }
+  };
+
+  const getPublicBookUrl = (tokenValue?: string | null): string => {
+    if (!tokenValue) return '';
+    const webOrigin =
+      typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : 'https://autotrack.traskiloner.com';
+    return `${webOrigin}/?publicBook=${encodeURIComponent(tokenValue)}`;
+  };
+
+  const handleConfigurePublicBook = async (enabled: boolean) => {
+    if (!car) return;
+    setSavingPublicBook(true);
+    try {
+      const res = await apiFetch(`/api/cars/${carId}/public-book`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled,
+          hidePrices: publicBookHidePrices,
+          expiresInDays: publicBookExpiresDays ? Number(publicBookExpiresDays) : null,
+        }),
+      });
+      setCar({
+        ...car,
+        public_share_token: res.public_share_token,
+        public_share_hide_prices: res.public_share_hide_prices,
+        public_share_expires_at: res.public_share_expires_at,
+      });
+    } catch (err: any) {
+      alert(err.message || 'Error al configurar el libro de mantenimiento público');
+    } finally {
+      setSavingPublicBook(false);
+    }
+  };
+
+  const handleCopyOrSharePublicBook = async () => {
+    if (!car?.public_share_token) return;
+    const shareUrl = getPublicBookUrl(car.public_share_token);
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({
+          title: `Libro de Mantenimiento - ${car.brand} ${car.model}`,
+          text: `Consulta el historial de mantenimiento verificado de ${car.brand} ${car.model} (${car.license_plate})`,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedPublicLink(true);
+      setTimeout(() => setCopiedPublicLink(false), 2500);
+    } catch {
+      prompt('Copia este enlace público:', shareUrl);
+    }
   };
 
   const openEditFuelLog = (log: FuelLog) => {
@@ -997,7 +1309,22 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
       )}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '20px', marginBottom: '32px' }}>
-        <div>
+        <div style={{ display: 'flex', gap: '18px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {car.image_path && (
+            <img
+              src={buildAuthenticatedFileUrl(car.image_path) || ''}
+              alt={`${car.brand} ${car.model}`}
+              style={{
+                width: '96px',
+                height: '72px',
+                objectFit: 'cover',
+                borderRadius: '12px',
+                border: '1px solid var(--border-glass)',
+                boxShadow: '0 4px 16px rgba(0,0,0,0.35)',
+              }}
+            />
+          )}
+          <div>
           <h1 style={{ fontSize: '2.5rem', fontWeight: 800 }}>{car.brand} {car.model}</h1>
           <div style={{ display: 'flex', gap: '12px', alignItems: 'center', marginTop: '8px', flexWrap: 'wrap' }}>
             <span className="car-plate" style={{ fontSize: '1rem', padding: '6px 12px' }}>{car.license_plate}</span>
@@ -1038,11 +1365,14 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
               </span>
             )}
           </div>
+          </div>
         </div>
 
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
           {activeTab === 'maintenance' && canEdit && (
             <button className="btn-primary" onClick={() => {
+              setCompletingAlertId(null);
+              setOcrStatus(null);
               setMileage(car.mileage);
               setShowMaintModal(true);
             }}>
@@ -1059,6 +1389,11 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
               <Fuel size={18} /> Registrar Repostaje
             </button>
           )}
+          {activeTab === 'expenses' && canEdit && (
+            <button className="btn-primary" onClick={openNewExpenseModal}>
+              <Plus size={18} /> Registrar Gasto Fijo
+            </button>
+          )}
           {canEdit && (
             <button className="btn-secondary" onClick={openEditCarModal}>
               <Edit3 size={18} /> Editar Detalles
@@ -1068,7 +1403,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             📥 Exportar CSV
           </button>
           <button className="btn-secondary" onClick={handlePrintPDF}>
-            🖨️ Imprimir PDF
+            🖨️ Informe / PDF
           </button>
         </div>
       </div>
@@ -1209,6 +1544,14 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
           style={{ padding: '8px 16px', fontSize: '0.9rem' }}
         >
           ⛽ Consumo de Combustible
+        </button>
+        <button 
+          type="button" 
+          className={`btn ${activeTab === 'expenses' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setActiveTab('expenses')}
+          style={{ padding: '8px 16px', fontSize: '0.9rem' }}
+        >
+          📋 Gastos Fijos y TCO
         </button>
         {isOwner && (
           <button 
@@ -1595,7 +1938,21 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                               </div>
 
                               {canEdit && (
-                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '20px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '12px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '8px', marginTop: '20px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '12px' }}>
+                                  <button
+                                    className="btn-secondary"
+                                    style={{
+                                      padding: '6px 12px',
+                                      fontSize: '0.8rem',
+                                      background: 'rgba(138, 43, 226, 0.1)',
+                                      borderColor: 'rgba(138, 43, 226, 0.3)',
+                                      color: 'hsl(263, 90%, 80%)',
+                                    }}
+                                    onClick={() => openCompleteAlertIntoMaintenance(alert)}
+                                    title="Completar aviso y registrar en el historial de mantenimientos en un solo paso"
+                                  >
+                                    <Wrench size={13} /> Completar y Registrar
+                                  </button>
                                   <button 
                                     className="btn-secondary"
                                     style={{ 
@@ -1607,7 +1964,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                                     }}
                                     onClick={() => handleCompleteAlert(alert.id)}
                                   >
-                                    <Check size={14} /> Hecho
+                                    <Check size={14} /> Solo Hecho
                                   </button>
                                   <button 
                                     className="btn-secondary" 
@@ -1854,6 +2211,207 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             </div>
           )}
 
+          {/* TAB 3.5: FIXED EXPENSES & TOTAL COST OF OWNERSHIP (TCO) */}
+          {activeTab === 'expenses' && (() => {
+            const totalFixedCost = fixedExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
+            const totalTco = totalSpent + totalFuelCost + totalFixedCost;
+
+            // Tracked distance & time span across all records for €/km and €/month
+            const allMileages = [
+              car.mileage,
+              ...maintenances.map((m) => m.mileage),
+              ...fuelLogs.map((f) => f.mileage),
+            ].filter((v) => typeof v === 'number' && v > 0);
+            const trackedKm =
+              allMileages.length >= 2 ? Math.max(...allMileages) - Math.min(...allMileages) : 0;
+            const costPerKm = trackedKm >= 100 ? totalTco / trackedKm : 0;
+
+            const allDates = [
+              ...maintenances.map((m) => new Date(m.date).getTime()),
+              ...fuelLogs.map((f) => new Date(f.date).getTime()),
+              ...fixedExpenses.map((e) => new Date(e.date).getTime()),
+            ].filter((t) => !isNaN(t));
+            const spanDays =
+              allDates.length >= 2
+                ? Math.max(30, (Math.max(...allDates) - Math.min(...allDates)) / (1000 * 60 * 60 * 24))
+                : 30;
+            const monthlyTco = (totalTco / spanDays) * 30.4375;
+
+            const maintPct = totalTco > 0 ? (totalSpent / totalTco) * 100 : 0;
+            const fuelPct = totalTco > 0 ? (totalFuelCost / totalTco) * 100 : 0;
+            const fixedPct = totalTco > 0 ? (totalFixedCost / totalTco) * 100 : 0;
+
+            return (
+              <div className="animate-fade-in">
+                <h3 style={{ fontSize: '1.5rem', marginBottom: '20px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: '10px' }}>
+                  Coste Total de Propiedad (TCO) y Gastos Fijos
+                </h3>
+
+                <div className="stats-grid" style={{ marginBottom: '24px' }}>
+                  <div className="glass-card stat-card" style={{ padding: '16px', boxShadow: 'none', transform: 'none' }}>
+                    <div className="stat-icon" style={{ background: 'rgba(138, 43, 226, 0.15)', color: 'var(--primary)', width: '44px', height: '44px' }}>
+                      <Coins size={20} />
+                    </div>
+                    <div className="stat-info">
+                      <span className="stat-label">Coste Total (TCO)</span>
+                      <span className="stat-value" style={{ fontSize: '1.4rem' }}>
+                        {totalTco.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+                      </span>
+                      <span className="stat-desc">Mantenimiento + Combustible + Fijos</span>
+                    </div>
+                  </div>
+
+                  <div className="glass-card stat-card" style={{ padding: '16px', boxShadow: 'none', transform: 'none' }}>
+                    <div className="stat-icon" style={{ background: 'rgba(16, 185, 129, 0.15)', color: 'var(--success)', width: '44px', height: '44px' }}>
+                      <Milestone size={20} />
+                    </div>
+                    <div className="stat-info">
+                      <span className="stat-label">Coste Real por Km</span>
+                      <span className="stat-value" style={{ fontSize: '1.4rem' }}>
+                        {costPerKm > 0 ? `${costPerKm.toFixed(3)} €/km` : 'N/A'}
+                      </span>
+                      <span className="stat-desc">
+                        {trackedKm >= 100 ? `Sobre ${trackedKm.toLocaleString('es-ES')} km registrados` : 'Registra ≥ 100 km de recorrido'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="glass-card stat-card" style={{ padding: '16px', boxShadow: 'none', transform: 'none' }}>
+                    <div className="stat-icon" style={{ background: 'rgba(245, 158, 11, 0.15)', color: 'var(--warning)', width: '44px', height: '44px' }}>
+                      <Calendar size={20} />
+                    </div>
+                    <div className="stat-info">
+                      <span className="stat-label">Media Mensual Total</span>
+                      <span className="stat-value" style={{ fontSize: '1.4rem' }}>
+                        {totalTco > 0 ? `${monthlyTco.toFixed(2)} €/mes` : '0,00 €/mes'}
+                      </span>
+                      <span className="stat-desc">Gastos fijos: {totalFixedCost.toFixed(2)} €</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Proportional TCO Bar */}
+                {totalTco > 0 && (
+                  <div className="glass-card" style={{ padding: '18px 20px', marginBottom: '24px', boxShadow: 'none', transform: 'none' }}>
+                    <div style={{ fontSize: '0.9rem', fontWeight: 600, marginBottom: '10px', color: 'var(--text-secondary)' }}>
+                      Distribución del Gasto Total del Vehículo
+                    </div>
+                    <div style={{ display: 'flex', height: '12px', borderRadius: '6px', overflow: 'hidden', background: 'rgba(255,255,255,0.05)', marginBottom: '10px' }}>
+                      <div style={{ width: `${maintPct}%`, background: 'var(--primary)' }} title={`Mantenimiento: ${maintPct.toFixed(1)}%`} />
+                      <div style={{ width: `${fuelPct}%`, background: 'var(--success)' }} title={`Combustible: ${fuelPct.toFixed(1)}%`} />
+                      <div style={{ width: `${fixedPct}%`, background: 'var(--warning)' }} title={`Gastos Fijos: ${fixedPct.toFixed(1)}%`} />
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      <span>🟣 Mantenimiento: <strong>{totalSpent.toFixed(2)} €</strong> ({maintPct.toFixed(0)}%)</span>
+                      <span>🟢 Combustible: <strong>{totalFuelCost.toFixed(2)} €</strong> ({fuelPct.toFixed(0)}%)</span>
+                      <span>🟠 Seguro / Impuestos / ITV: <strong>{totalFixedCost.toFixed(2)} €</strong> ({fixedPct.toFixed(0)}%)</span>
+                    </div>
+                  </div>
+                )}
+
+                {fixedExpenses.length === 0 ? (
+                  <div className="glass-card empty-state" style={{ padding: '40px 20px' }}>
+                    <Coins size={48} style={{ opacity: 0.3, marginBottom: '12px' }} />
+                    <h4>No hay gastos fijos registrados</h4>
+                    <p style={{ maxWidth: '420px', margin: '0 auto 16px', fontSize: '0.9rem' }}>
+                      Añade el seguro anual, impuesto de circulación (IVTM), tasas de ITV, parking o peajes para conocer el coste real por kilómetro de tu vehículo.
+                    </p>
+                    {canEdit && (
+                      <button className="btn-primary" onClick={openNewExpenseModal}>
+                        + Registrar primer gasto fijo
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {fixedExpenses.map((exp) => {
+                      let validityBadge: { text: string; color: string; bg: string } | null = null;
+                      if (exp.valid_until) {
+                        const diffDays = Math.ceil(
+                          (new Date(exp.valid_until).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+                        );
+                        if (diffDays < 0) {
+                          validityBadge = { text: 'Vencido', color: 'var(--danger)', bg: 'rgba(239, 68, 68, 0.14)' };
+                        } else if (diffDays <= 30) {
+                          validityBadge = { text: `Renueva en ${diffDays} d`, color: 'var(--warning)', bg: 'rgba(245, 158, 11, 0.15)' };
+                        } else {
+                          validityBadge = {
+                            text: `Vigente hasta ${new Date(exp.valid_until).toLocaleDateString('es-ES', { timeZone: 'UTC' })}`,
+                            color: 'var(--success)',
+                            bg: 'rgba(16, 185, 129, 0.12)',
+                          };
+                        }
+                      }
+
+                      return (
+                        <div
+                          key={exp.id}
+                          className="glass-card"
+                          style={{ padding: '16px 20px', boxShadow: 'none', transform: 'none', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}
+                        >
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                              <span style={{ fontSize: '0.76rem', fontWeight: 700, padding: '2px 8px', borderRadius: '8px', background: 'rgba(138, 43, 226, 0.15)', color: 'var(--primary-hover)' }}>
+                                {exp.category}
+                              </span>
+                              <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                                {new Date(exp.date).toLocaleDateString('es-ES', { timeZone: 'UTC' })}
+                              </span>
+                              {validityBadge && (
+                                <span style={{ fontSize: '0.74rem', fontWeight: 600, padding: '2px 8px', borderRadius: '10px', background: validityBadge.bg, color: validityBadge.color }}>
+                                  {validityBadge.text}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontWeight: 600, fontSize: '1rem' }}>{exp.description}</div>
+                            {exp.document_path && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ padding: '3px 8px', fontSize: '0.76rem', marginTop: '6px' }}
+                                onClick={() => setPreviewDocUrl(buildAuthenticatedFileUrl(exp.document_path))}
+                              >
+                                📄 Ver Póliza / Recibo
+                              </button>
+                            )}
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <span className="timeline-cost" style={{ fontSize: '1rem' }}>
+                              {Number(exp.amount).toFixed(2)} €
+                            </span>
+                            {canEdit && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '6px', background: 'transparent', borderColor: 'transparent' }}
+                                  onClick={() => openEditExpenseModal(exp)}
+                                  title="Editar gasto fijo"
+                                >
+                                  <Edit3 size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '6px', background: 'transparent', borderColor: 'transparent', color: 'var(--danger)' }}
+                                  onClick={() => handleDeleteExpense(exp.id)}
+                                  title="Eliminar gasto fijo"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* TAB 4: SHARE CAR */}
           {activeTab === 'share' && car && (
             <div className="animate-fade-in">
@@ -1908,9 +2466,119 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                       </div>
                     )}
                     
-                    {shareSuccess && (
+                      { shareSuccess && (
                       <div style={{ color: '#86efac', fontSize: '0.85rem', marginTop: '10px' }}>
                         ✓ {shareSuccess}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Public Digital Maintenance Book (for selling / verified read-only sharing) */}
+                  <div
+                    className="glass-card"
+                    style={{
+                      padding: '24px',
+                      marginBottom: '28px',
+                      border: '1px solid rgba(138, 43, 226, 0.3)',
+                      background: 'rgba(138, 43, 226, 0.05)',
+                      boxShadow: 'none',
+                      transform: 'none',
+                    }}
+                  >
+                    <h4 style={{ margin: '0 0 8px 0', fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Share2 size={18} style={{ color: 'var(--primary-hover)' }} />
+                      📖 Libro de Mantenimiento Digital (Enlace Público para Venta / Consulta)
+                    </h4>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', marginBottom: '16px', lineHeight: '1.5' }}>
+                      Genera un enlace de solo lectura sin necesidad de registro para enseñar el historial verificado del vehículo a un comprador o taller. Puedes ocultar todos los importes y fijar una fecha de caducidad.
+                    </p>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center', marginBottom: '16px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={publicBookHidePrices}
+                          onChange={(e) => setPublicBookHidePrices(e.target.checked)}
+                        />
+                        <span>Ocultar precios y costes en el enlace público</span>
+                      </label>
+
+                      <select
+                        className="form-control"
+                        style={{ width: 'auto', padding: '8px 12px', fontSize: '0.86rem' }}
+                        value={publicBookExpiresDays}
+                        onChange={(e) => setPublicBookExpiresDays(e.target.value)}
+                      >
+                        <option value="">Sin fecha de caducidad</option>
+                        <option value="7">Caduca en 7 días</option>
+                        <option value="30">Caduca en 30 días</option>
+                        <option value="90">Caduca en 90 días</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{ padding: '8px 16px', fontSize: '0.86rem' }}
+                        disabled={savingPublicBook}
+                        onClick={() => handleConfigurePublicBook(true)}
+                      >
+                        {savingPublicBook
+                          ? 'Guardando...'
+                          : car.public_share_token
+                          ? 'Actualizar preferencias'
+                          : 'Activar enlace público'}
+                      </button>
+
+                      {car.public_share_token && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '8px 14px', fontSize: '0.86rem', color: 'var(--danger)' }}
+                          disabled={savingPublicBook}
+                          onClick={() => handleConfigurePublicBook(false)}
+                        >
+                          Revocar enlace
+                        </button>
+                      )}
+                    </div>
+
+                    {car.public_share_token && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: '10px',
+                          alignItems: 'center',
+                          background: 'rgba(0,0,0,0.25)',
+                          padding: '10px 12px',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid var(--border-glass)',
+                        }}
+                      >
+                        <input
+                          type="text"
+                          readOnly
+                          className="form-control"
+                          value={getPublicBookUrl(car.public_share_token)}
+                          style={{ flex: '1 1 240px', padding: '6px 10px', fontSize: '0.82rem', fontFamily: 'monospace' }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '6px 12px', fontSize: '0.82rem' }}
+                          onClick={handleCopyOrSharePublicBook}
+                        >
+                          <Copy size={14} /> {copiedPublicLink ? '¡Copiado!' : 'Copiar / Compartir'}
+                        </button>
+                        <a
+                          href={getPublicBookUrl(car.public_share_token)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-secondary"
+                          style={{ padding: '6px 12px', fontSize: '0.82rem', textDecoration: 'none' }}
+                        >
+                          <ExternalLink size={14} /> Abrir
+                        </a>
                       </div>
                     )}
                   </div>
@@ -2114,6 +2782,37 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             )}
 
             <form onSubmit={handleAddMaintenance}>
+              {completingAlertId && (
+                <div
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.3)',
+                    color: '#86efac',
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: '0.85rem',
+                    marginBottom: '14px',
+                  }}
+                >
+                  ✓ Al guardar este mantenimiento, la revisión programada se marcará automáticamente como completada (y se renovará si es periódica).
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '8px 14px', fontSize: '0.84rem' }}
+                  onClick={handleScanMaintenanceInvoice}
+                  disabled={uploadingFile}
+                >
+                  <Camera size={15} /> Escanear Factura (Cámara + OCR)
+                </button>
+                {ocrStatus && (
+                  <span style={{ fontSize: '0.8rem', color: 'hsl(263, 90%, 80%)' }}>{ocrStatus}</span>
+                )}
+              </div>
+
               <div className="form-group">
                 <label htmlFor="maint-desc">Descripción / Trabajo Realizado *</label>
                 <input
@@ -2363,11 +3062,22 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                               style={{ fontSize: '0.9rem', padding: '8px 12px' }}
                             >
                               <option value="">-- Introducir manualmente (Sin vincular) --</option>
-                              {inventoryParts.map((ip) => (
-                                <option key={ip.id} value={ip.id} disabled={ip.stock <= 0}>
-                                  📦 {ip.name} {ip.brand ? `(${ip.brand})` : ''} - Stock: {ip.stock} - {Number(ip.price).toFixed(2)}€
-                                </option>
-                              ))}
+                              {[...inventoryParts]
+                                .sort((a, b) => {
+                                  const aCompat = (a.compatible_cars || []).some((c) => c.id === carId) ? 1 : 0;
+                                  const bCompat = (b.compatible_cars || []).some((c) => c.id === carId) ? 1 : 0;
+                                  return bCompat - aCompat;
+                                })
+                                .map((ip) => {
+                                  const isCompat = (ip.compatible_cars || []).some((c) => c.id === carId);
+                                  const keepEnabled = ip.stock > 0 || part.inventoryPartId === ip.id;
+                                  return (
+                                    <option key={ip.id} value={ip.id} disabled={!keepEnabled}>
+                                      {isCompat ? '⭐ Compatible · ' : '📦 '}
+                                      {ip.name} {ip.brand ? `(${ip.brand})` : ''} - Stock: {ip.stock} - {Number(ip.price).toFixed(2)}€
+                                    </option>
+                                  );
+                                })}
                             </select>
                           </div>
 
@@ -2954,6 +3664,20 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             )}
 
             <form onSubmit={handleAddFuelLog}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ width: '100%', justifyContent: 'center', padding: '10px 14px', fontSize: '0.88rem', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+                  onClick={handleScanFuelTicket}
+                >
+                  <Camera size={16} /> Escanear Ticket con Cámara / Foto (OCR)
+                </button>
+                {ocrStatus && (
+                  <span style={{ fontSize: '0.8rem', color: '#86efac', textAlign: 'center' }}>{ocrStatus}</span>
+                )}
+              </div>
+
               <div className="form-group">
                 <label htmlFor="fuel-date">Fecha *</label>
                 <input
@@ -3201,12 +3925,197 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                 </div>
               </div>
 
+              <div className="form-group">
+                <label>Foto del Vehículo</label>
+                {editImagePath ? (
+                  <div className="uploaded-file-badge" style={{ marginTop: 0 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <img
+                        src={buildAuthenticatedFileUrl(editImagePath) || ''}
+                        alt="Foto actual"
+                        style={{ width: '54px', height: '40px', objectFit: 'cover', borderRadius: '6px' }}
+                      />
+                      <span>Imagen del vehículo asignada</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '4px 10px', color: 'var(--danger)', background: 'transparent', borderColor: 'transparent' }}
+                      onClick={() => setEditImagePath(null)}
+                    >
+                      Quitar foto
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={uploadingCarPhoto}
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={async () => {
+                      const file = await pickOrCaptureImage();
+                      if (!file) return;
+                      setUploadingCarPhoto(true);
+                      try {
+                        const fd = new FormData();
+                        fd.append('file', file);
+                        const res = await apiFetch('/api/upload', { method: 'POST', body: fd });
+                        setEditImagePath(res.filePath);
+                      } catch (err: any) {
+                        alert(err.message || 'Error al subir la foto del vehículo');
+                      } finally {
+                        setUploadingCarPhoto(false);
+                      }
+                    }}
+                  >
+                    <Camera size={16} /> {uploadingCarPhoto ? 'Subiendo foto...' : 'Hacer foto o elegir imagen'}
+                  </button>
+                )}
+              </div>
+
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '24px' }}>
                 <button type="button" className="btn-secondary" onClick={() => setShowEditCarModal(false)}>
                   Cancelar
                 </button>
                 <button type="submit" className="btn-primary" disabled={savingCar}>
                   {savingCar ? 'Guardando...' : 'Guardar Cambios'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Fixed Expense (TCO) Modal */}
+      {showExpenseModal && (
+        <div className="modal-overlay" onClick={() => setShowExpenseModal(false)}>
+          <div className="glass-card modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{editingExpenseId ? 'Editar Gasto Fijo' : 'Registrar Gasto Fijo / Administrativo'}</h3>
+              <button className="modal-close" onClick={() => setShowExpenseModal(false)}>×</button>
+            </div>
+
+            <form onSubmit={handleSaveExpense}>
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="exp-cat">Categoría *</label>
+                  <select
+                    id="exp-cat"
+                    className="form-control"
+                    value={expenseCategory}
+                    onChange={(e) => setExpenseCategory(e.target.value)}
+                    required
+                  >
+                    <option value="Seguro">Seguro del Vehículo</option>
+                    <option value="Impuestos (IVTM)">Impuesto de Circulación (IVTM)</option>
+                    <option value="ITV / Tasas">Tasas ITV / Tráfico</option>
+                    <option value="Parking / Garaje">Parking / Plaza de Garaje</option>
+                    <option value="Peajes">Peajes / Telepeaje</option>
+                    <option value="Otros">Otros Gastos Fijos</option>
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="exp-amount">Importe (€) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    id="exp-amount"
+                    className="form-control"
+                    placeholder="0.00"
+                    value={expenseAmount}
+                    onChange={(e) => setExpenseAmount(e.target.value)}
+                    min={0}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="exp-desc">Concepto / Descripción *</label>
+                <input
+                  type="text"
+                  id="exp-desc"
+                  className="form-control"
+                  placeholder="Ej. Póliza anual Todo Riesgo, Impuesto Municipal 2027..."
+                  value={expenseDesc}
+                  onChange={(e) => setExpenseDesc(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="exp-date">Fecha de Pago *</label>
+                  <input
+                    type="date"
+                    id="exp-date"
+                    className="form-control"
+                    value={expenseDate}
+                    onChange={(e) => setExpenseDate(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="exp-valid">Vigente hasta / Renovación (Opcional)</label>
+                  <input
+                    type="date"
+                    id="exp-valid"
+                    className="form-control"
+                    value={expenseValidUntil}
+                    onChange={(e) => setExpenseValidUntil(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>Póliza o Recibo Adjunto (Opcional)</label>
+                {expenseDocPath ? (
+                  <div className="uploaded-file-badge" style={{ marginTop: 0 }}>
+                    <span>📄 Documento adjunto</span>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '4px 10px', color: 'var(--danger)', background: 'transparent', borderColor: 'transparent' }}
+                      onClick={() => setExpenseDocPath('')}
+                    >
+                      Quitar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    disabled={uploadingExpenseDoc}
+                    onClick={async () => {
+                      const file = await pickOrCaptureImage();
+                      if (!file) return;
+                      setUploadingExpenseDoc(true);
+                      try {
+                        const fd = new FormData();
+                        fd.append('file', file);
+                        const res = await apiFetch('/api/upload', { method: 'POST', body: fd });
+                        setExpenseDocPath(res.filePath);
+                      } catch (err: any) {
+                        alert(err.message || 'Error al subir recibo');
+                      } finally {
+                        setUploadingExpenseDoc(false);
+                      }
+                    }}
+                  >
+                    <Camera size={16} /> {uploadingExpenseDoc ? 'Subiendo...' : 'Subir foto o documento'}
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '24px' }}>
+                <button type="button" className="btn-secondary" onClick={() => setShowExpenseModal(false)}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-primary" disabled={submittingExpense}>
+                  {submittingExpense ? 'Guardando...' : editingExpenseId ? 'Guardar Cambios' : 'Registrar Gasto'}
                 </button>
               </div>
             </form>
@@ -3226,7 +4135,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
             </div>
 
             <div style={{ flex: 1, overflowY: 'auto', background: 'rgba(0,0,0,0.2)', borderRadius: 'var(--radius-sm)', padding: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '350px' }}>
-              {previewDocUrl.toLowerCase().endsWith('.pdf') ? (
+              {previewDocUrl.split('?')[0].toLowerCase().endsWith('.pdf') ? (
                 <iframe
                   src={previewDocUrl}
                   width="100%"
@@ -3234,7 +4143,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                   style={{ border: 'none', borderRadius: '4px', background: '#fff' }}
                   title="Visor de Factura"
                 />
-              ) : /\.(jpg|jpeg|png|gif|webp)$/i.test(previewDocUrl.toLowerCase()) ? (
+              ) : /\.(jpg|jpeg|png|gif|webp)$/i.test(previewDocUrl.split('?')[0].toLowerCase()) ? (
                 <img
                   src={previewDocUrl}
                   style={{ maxWidth: '100%', maxHeight: '500px', objectFit: 'contain', borderRadius: '4px' }}

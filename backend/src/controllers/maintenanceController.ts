@@ -313,23 +313,27 @@ export async function getAllMaintenances(req: AuthenticatedRequest, res: Respons
 
 export async function updateMaintenance(req: AuthenticatedRequest, res: Response) {
   const userId = req.user?.id;
-  const maintenanceId = req.params.id;
-  const { description, details, mileage, cost, date, category, documentPath, checklist } = req.body;
+  const maintenanceId = Number(req.params.id);
+  const { description, details, mileage, cost, date, category, documentPath, checklist, parts } = req.body;
 
-  if (!description || !mileage || !date) {
+  if (!description || mileage === undefined || !date) {
     return res.status(400).json({ message: 'Descripción, kilometraje y fecha son obligatorios' });
   }
 
   try {
     const maintCheck = await prisma.maintenance.findFirst({
       where: {
-        id: Number(maintenanceId),
+        id: maintenanceId,
         car: {
           OR: [
             { user_id: userId },
             { shares: { some: { user_id: userId, can_edit: true } } },
           ],
         },
+      },
+      include: {
+        car: true,
+        parts: true,
       },
     });
 
@@ -338,21 +342,121 @@ export async function updateMaintenance(req: AuthenticatedRequest, res: Response
     }
 
     const cleanChecklist = normalizeChecklist(checklist);
+    const nextMileage = Number(mileage);
 
-    const updatedMaintenance = await prisma.maintenance.update({
-      where: {
-        id: Number(maintenanceId),
-      },
-      data: {
-        description,
-        details: details || null,
-        mileage: Number(mileage),
-        cost: cost ? Number(cost) : 0,
-        date: new Date(date),
-        category: category || 'Otros',
-        document_path: documentPath || null,
+    const result = await prisma.$transaction(async (tx) => {
+      const updatedMaintenance = await tx.maintenance.update({
+        where: {
+          id: maintenanceId,
+        },
+        data: {
+          description,
+          details: details || null,
+          mileage: nextMileage,
+          cost: cost ? Number(cost) : 0,
+          date: new Date(date),
+          category: category || 'Otros',
+          document_path: documentPath || null,
+          checklist: cleanChecklist,
+        },
+      });
+
+      let finalParts: any[] = maintCheck.parts;
+
+      // Reconcile parts & linked inventory stock when parts array is provided
+      if (Array.isArray(parts)) {
+        // 1. Restore stock for previously linked inventory parts
+        for (const oldPart of maintCheck.parts) {
+          if (oldPart.inventory_part_id) {
+            await tx.inventoryPart.updateMany({
+              where: {
+                id: Number(oldPart.inventory_part_id),
+                user_id: { in: [userId!, maintCheck.car.user_id] },
+              },
+              data: {
+                stock: {
+                  increment: oldPart.quantity || 1,
+                },
+              },
+            });
+          }
+        }
+
+        // 2. Replace old part rows
+        await tx.part.deleteMany({
+          where: { maintenance_id: maintenanceId },
+        });
+
+        // 3. Insert new part rows and deduct updated quantities from inventory
+        const insertedParts: any[] = [];
+        for (const part of parts as PartInput[]) {
+          if (!part.partName) continue;
+
+          let validInventoryPartId: number | null = null;
+          if (part.inventoryPartId) {
+            const inventoryPart = await tx.inventoryPart.findFirst({
+              where: {
+                id: Number(part.inventoryPartId),
+                user_id: { in: [userId!, maintCheck.car.user_id] },
+              },
+            });
+
+            if (inventoryPart) {
+              validInventoryPartId = inventoryPart.id;
+              const sub = part.quantity ? Number(part.quantity) : 1;
+              await tx.inventoryPart.update({
+                where: { id: inventoryPart.id },
+                data: {
+                  stock: Math.max(0, (inventoryPart.stock || 0) - sub),
+                },
+              });
+            }
+          }
+
+          const newPart = await tx.part.create({
+            data: {
+              maintenance_id: maintenanceId,
+              part_name: part.partName,
+              brand: part.brand || null,
+              part_number: part.partNumber || null,
+              quantity: part.quantity ? Number(part.quantity) : 1,
+              price: part.price ? Number(part.price) : 0,
+              inventory_part_id: validInventoryPartId,
+            },
+          });
+          insertedParts.push(newPart);
+        }
+        finalParts = insertedParts;
+      }
+
+      // Sync car odometer if increased or if the previous max mileage was lowered
+      const currentCarMileage = maintCheck.car.mileage || 0;
+      if (nextMileage > currentCarMileage) {
+        await tx.car.update({
+          where: { id: maintCheck.car_id },
+          data: { mileage: nextMileage },
+        });
+      } else if (nextMileage < maintCheck.mileage && currentCarMileage === maintCheck.mileage) {
+        const [fuelMax, maintMax] = await Promise.all([
+          tx.fuelLog.aggregate({ where: { car_id: maintCheck.car_id }, _max: { mileage: true } }),
+          tx.maintenance.aggregate({ where: { car_id: maintCheck.car_id }, _max: { mileage: true } }),
+        ]);
+        const candidates = [fuelMax._max.mileage, maintMax._max.mileage].filter(
+          (v): v is number => typeof v === 'number'
+        );
+        if (candidates.length > 0) {
+          await tx.car.update({
+            where: { id: maintCheck.car_id },
+            data: { mileage: Math.max(...candidates) },
+          });
+        }
+      }
+
+      return {
+        ...updatedMaintenance,
         checklist: cleanChecklist,
-      },
+        parts: finalParts,
+      };
     });
 
     // Remove the previous document if it was removed or replaced
@@ -360,10 +464,7 @@ export async function updateMaintenance(req: AuthenticatedRequest, res: Response
       deleteUploadedFile(maintCheck.document_path);
     }
 
-    res.json({
-      ...updatedMaintenance,
-      checklist: cleanChecklist,
-    });
+    res.json(result);
   } catch (err) {
     logger.error({ err }, 'Error updating maintenance');
     res.status(500).json({ message: 'Error al actualizar el mantenimiento' });

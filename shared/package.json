@@ -13,6 +13,10 @@
     "./maintenanceSummary": {
       "types": "./dist/maintenanceSummary.d.ts",
       "default": "./dist/maintenanceSummary.js"
+    },
+    "./receiptOcr": {
+      "types": "./dist/receiptOcr.d.ts",
+      "default": "./dist/receiptOcr.js"
     }
   },
   "scripts": {

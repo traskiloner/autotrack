@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { Role } from '@autotrack/shared';
 import prisma from '../db';
 import { AuthenticatedRequest } from '../middlewares/auth';
-import { sendWelcomeEmail, sendTestEmail } from '../services/emailService';
+import { sendWelcomeEmail, sendTestEmail, sendPasswordResetEmail } from '../services/emailService';
 import { secrets, config } from '../config';
 import { logger } from '../logger';
 import { deleteUploadedFile } from './uploadController';
@@ -388,17 +388,30 @@ export async function deleteAccount(req: AuthenticatedRequest, res: Response) {
       }
     }
 
-    // Find and delete any uploaded document files belonging to this user's cars
-    const maintenancesWithDocs = await prisma.maintenance.findMany({
-      where: {
-        car: { user_id: userId },
-        document_path: { not: null },
-      },
-      select: { document_path: true },
-    });
+    // Find and delete any uploaded files (maintenance docs, car photos, fixed expense receipts) belonging to this user's cars
+    const [maintenancesWithDocs, carsWithPhotos, expensesWithDocs] = await Promise.all([
+      prisma.maintenance.findMany({
+        where: { car: { user_id: userId }, document_path: { not: null } },
+        select: { document_path: true },
+      }),
+      prisma.car.findMany({
+        where: { user_id: userId, image_path: { not: null } },
+        select: { image_path: true },
+      }),
+      prisma.fixedExpense.findMany({
+        where: { car: { user_id: userId }, document_path: { not: null } },
+        select: { document_path: true },
+      }),
+    ]);
 
     for (const m of maintenancesWithDocs) {
       deleteUploadedFile(m.document_path);
+    }
+    for (const c of carsWithPhotos) {
+      deleteUploadedFile(c.image_path);
+    }
+    for (const e of expensesWithDocs) {
+      deleteUploadedFile(e.document_path);
     }
 
     // Delete user (cascades in DB)
@@ -410,5 +423,112 @@ export async function deleteAccount(req: AuthenticatedRequest, res: Response) {
   } catch (err) {
     logger.error({ err }, 'Error deleting account');
     res.status(500).json({ message: 'Error interno del servidor al eliminar la cuenta' });
+  }
+}
+
+export async function forgotPassword(req: Request, res: Response) {
+  const { email } = req.body;
+  const genericMessage =
+    'Si existe una cuenta asociada a ese correo, te hemos enviado un enlace y código para restablecer la contraseña.';
+
+  if (!email) {
+    return res.status(400).json({ message: 'El correo es obligatorio' });
+  }
+
+  try {
+    const user = await prisma.user.findFirst({
+      where: {
+        email: { equals: String(email).trim(), mode: 'insensitive' },
+        is_active: true,
+      },
+    });
+
+    if (!user) {
+      return res.json({ message: genericMessage });
+    }
+
+    // Remove previous pending reset tokens for this user
+    await prisma.passwordResetToken.deleteMany({
+      where: { user_id: user.id },
+    });
+
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = hashRefreshToken(rawToken);
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+
+    await prisma.passwordResetToken.create({
+      data: {
+        user_id: user.id,
+        token_hash: tokenHash,
+        expires_at: expiresAt,
+      },
+    });
+
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const baseAppUrl =
+      originHeader && (config.corsOrigins.includes(originHeader) || originHeader.startsWith('http://localhost:'))
+        ? originHeader
+        : config.corsOrigins[0] || 'https://autotrack.traskiloner.com';
+    const resetUrl = `${baseAppUrl.replace(/\/$/, '')}/?resetToken=${encodeURIComponent(rawToken)}`;
+
+    sendPasswordResetEmail(user.email, user.username, rawToken, resetUrl).catch((err) => {
+      logger.error({ err }, 'Error sending password reset email');
+    });
+
+    return res.json({ message: genericMessage });
+  } catch (err) {
+    logger.error({ err }, 'Error in forgotPassword');
+    return res.status(500).json({ message: 'Error al procesar la solicitud de recuperación' });
+  }
+}
+
+export async function resetPassword(req: Request, res: Response) {
+  const { token, password } = req.body;
+
+  if (!token || !password) {
+    return res.status(400).json({ message: 'El código de recuperación y la nueva contraseña son obligatorios' });
+  }
+
+  try {
+    const tokenHash = hashRefreshToken(String(token).trim());
+    const stored = await prisma.passwordResetToken.findUnique({
+      where: { token_hash: tokenHash },
+      include: { user: true },
+    });
+
+    if (!stored || stored.expires_at < new Date() || !stored.user.is_active) {
+      if (stored && stored.expires_at < new Date()) {
+        await prisma.passwordResetToken.delete({ where: { id: stored.id } }).catch(() => {});
+      }
+      return res.status(400).json({
+        message: 'El código de recuperación no es válido o ha caducado. Solicita uno nuevo.',
+      });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(password, salt);
+
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: stored.user_id },
+        data: {
+          password_hash: passwordHash,
+          token_version: { increment: 1 },
+        },
+      }),
+      prisma.refreshToken.deleteMany({
+        where: { user_id: stored.user_id },
+      }),
+      prisma.passwordResetToken.deleteMany({
+        where: { user_id: stored.user_id },
+      }),
+    ]);
+
+    return res.json({
+      message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión con tu nueva contraseña.',
+    });
+  } catch (err) {
+    logger.error({ err }, 'Error in resetPassword');
+    return res.status(500).json({ message: 'Error al restablecer la contraseña' });
   }
 }

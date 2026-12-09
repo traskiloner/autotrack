@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Car, Trash2, Milestone, Calendar, Palette, Loader2, AlertTriangle, Edit3, Eye, Wrench, Clock } from 'lucide-react';
+import { Plus, Car, Trash2, Milestone, Calendar, Palette, Loader2, AlertTriangle, Edit3, Eye, Wrench, Clock, Coins, Camera } from 'lucide-react';
 import type { CarData, AlertData, MaintenanceData } from '@autotrack/shared';
 import {
   calculateAverageDailyMileage,
   getNextVehicleRevisionSummary,
 } from '@autotrack/shared/maintenanceSummary';
+import { syncDeviceMaintenanceNotifications } from '../lib/notifications';
+import { buildAuthenticatedFileUrl } from '../lib/mediaUrl';
+import { pickOrCaptureImage } from '../lib/cameraOcr';
 
 interface DashboardProps {
   onSelectCar: (carId: number) => void;
@@ -31,6 +34,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
   const [vin, setVin] = useState('');
   const [tireSize, setTireSize] = useState('');
   const [oilType, setOilType] = useState('');
+  const [carImagePath, setCarImagePath] = useState('');
+  const [uploadingCarPhoto, setUploadingCarPhoto] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const fetchDashboardData = async () => {
@@ -44,6 +49,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
 
       const maintData = await apiFetch('/api/maintenances');
       setMaintenances(maintData);
+
+      syncDeviceMaintenanceNotifications(carsData, alertsData).catch(() => {});
     } catch (err: any) {
       setError(err.message || 'Error al cargar los datos del garaje');
     } finally {
@@ -74,6 +81,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
           vin,
           tireSize,
           oilType,
+          imagePath: carImagePath || undefined,
         }),
       });
 
@@ -95,6 +103,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
       setVin('');
       setTireSize('');
       setOilType('');
+      setCarImagePath('');
     } catch (err: any) {
       setError(err.message || 'Error al añadir el vehículo');
     } finally {
@@ -189,6 +198,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
   });
 
   const totalSpend = categoryData.reduce((sum, d) => sum + d.total, 0);
+  const totalFleetFuelSpend = cars.reduce((sum, c) => sum + Number(c.total_fuel_cost || 0), 0);
+  const totalFleetFixedSpend = cars.reduce((sum, c) => sum + Number(c.total_fixed_expenses_cost || 0), 0);
+  const totalFleetTco = totalSpend + totalFleetFuelSpend + totalFleetFixedSpend;
 
   return (
     <div className="animate-fade-in">
@@ -246,6 +258,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
             <div className="stat-info">
               <span className="stat-label">Año Medio de la Flota</span>
               <span className="stat-value">{averageYear || 'N/A'}</span>
+            </div>
+          </div>
+
+          <div className="glass-card stat-card">
+            <div className="stat-icon" style={{ background: 'rgba(245, 158, 11, 0.15)', color: 'var(--warning)' }}>
+              <Coins size={28} />
+            </div>
+            <div className="stat-info">
+              <span className="stat-label">Coste Total (TCO Flota)</span>
+              <span className="stat-value">
+                {totalFleetTco.toLocaleString('es-ES', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} €
+              </span>
+              <span className="stat-desc" title={`Mant: ${totalSpend.toFixed(0)}€ · Comb: ${totalFleetFuelSpend.toFixed(0)}€ · Fijos: ${totalFleetFixedSpend.toFixed(0)}€`}>
+                Mant. {totalSpend.toFixed(0)}€ · Comb. {totalFleetFuelSpend.toFixed(0)}€ · Fijos {totalFleetFixedSpend.toFixed(0)}€
+              </span>
             </div>
           </div>
         </div>
@@ -367,6 +394,22 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
                   style={hasAlerts ? { borderColor: 'rgba(245, 158, 11, 0.4)' } : undefined}
                 >
                   <div>
+                    {car.image_path && (
+                      <div
+                        style={{
+                          margin: '-24px -24px 16px -24px',
+                          height: '145px',
+                          overflow: 'hidden',
+                          borderBottom: '1px solid rgba(255,255,255,0.06)',
+                        }}
+                      >
+                        <img
+                          src={buildAuthenticatedFileUrl(car.image_path) || ''}
+                          alt={`${car.brand} ${car.model}`}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      </div>
+                    )}
                     <div className="car-header">
                       <div>
                         <div className="car-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -650,6 +693,54 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
                     onChange={(e) => setOilType(e.target.value)}
                   />
                 </div>
+              </div>
+
+              <div className="form-group">
+                <label>Foto del Vehículo (Opcional)</label>
+                {carImagePath ? (
+                  <div className="uploaded-file-badge" style={{ marginTop: 0 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <img
+                        src={buildAuthenticatedFileUrl(carImagePath) || ''}
+                        alt="Vista previa vehículo"
+                        style={{ width: '48px', height: '36px', objectFit: 'cover', borderRadius: '6px' }}
+                      />
+                      <span>Foto lista para guardar</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '4px 10px', color: 'var(--danger)', background: 'transparent', borderColor: 'transparent' }}
+                      onClick={() => setCarImagePath('')}
+                    >
+                      Quitar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={uploadingCarPhoto}
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={async () => {
+                      const file = await pickOrCaptureImage();
+                      if (!file) return;
+                      setUploadingCarPhoto(true);
+                      try {
+                        const fd = new FormData();
+                        fd.append('file', file);
+                        const res = await apiFetch('/api/upload', { method: 'POST', body: fd });
+                        setCarImagePath(res.filePath);
+                      } catch (err: any) {
+                        alert(err.message || 'Error al subir la foto del vehículo');
+                      } finally {
+                        setUploadingCarPhoto(false);
+                      }
+                    }}
+                  >
+                    <Camera size={16} /> {uploadingCarPhoto ? 'Subiendo foto...' : 'Hacer foto o elegir imagen'}
+                  </button>
+                )}
               </div>
 
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '24px' }}>

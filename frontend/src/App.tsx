@@ -6,12 +6,33 @@ import { CarDetail } from './pages/CarDetail';
 import { Inventory } from './pages/Inventory';
 import { AdminPanel } from './pages/AdminPanel';
 import { Profile } from './pages/Profile';
-import { Loader2, LogOut, Car, Package, User, ShieldCheck } from 'lucide-react';
+import { PublicCarBook } from './pages/PublicCarBook';
+import { Loader2, LogOut, Car, Package, User, ShieldCheck, WifiOff } from 'lucide-react';
 
 const MainLayout: React.FC = () => {
-  const { isAuthenticated, user, logout, loading } = useAuth();
+  const { isAuthenticated, user, logout, loading, isOfflineMode, lastCacheSyncAt } = useAuth();
   const [currentTab, setCurrentTab] = useState<'cars' | 'inventory' | 'admin' | 'profile'>('cars');
   const [selectedCarId, setSelectedCarId] = useState<number | null>(null);
+  const [publicBookToken, setPublicBookToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('publicBook');
+  });
+
+  if (publicBookToken) {
+    return (
+      <PublicCarBook
+        token={publicBookToken}
+        onExit={() => {
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('publicBook');
+            window.history.replaceState({}, '', url.toString());
+          }
+          setPublicBookToken(null);
+        }}
+      />
+    );
+  }
 
   if (loading) {
     return (
@@ -87,6 +108,30 @@ const MainLayout: React.FC = () => {
           </div>
         </div>
       </nav>
+
+      {/* Offline Mode Indicator Banner */}
+      {isOfflineMode && (
+        <div
+          style={{
+            background: 'rgba(245, 158, 11, 0.14)',
+            borderBottom: '1px solid rgba(245, 158, 11, 0.35)',
+            color: '#fcd34d',
+            padding: '8px 16px',
+            fontSize: '0.84rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '8px',
+            textAlign: 'center',
+          }}
+        >
+          <WifiOff size={15} style={{ flexShrink: 0 }} />
+          <span>
+            <strong>Modo sin conexión:</strong> Mostrando datos guardados en caché para consulta
+            {lastCacheSyncAt ? ` (sincronizado ${new Date(lastCacheSyncAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })})` : ''}.
+          </span>
+        </div>
+      )}
 
       {/* Main Tab Render */}
       <div style={{ flexGrow: 1 }}>

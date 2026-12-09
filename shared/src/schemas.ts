@@ -89,6 +89,16 @@ export const documentPathSchema = z.preprocess(
     .optional()
 );
 
+/** Upload path that preserves `null` / `''` -> `null` so partial updates can clear an image/document. */
+export const nullableUploadPathSchema = z
+  .union([
+    z.literal(''),
+    z.null(),
+    z.string().trim().regex(/^\/uploads\/[A-Za-z0-9._-]{1,200}$/, 'Ruta de archivo no válida'),
+  ])
+  .optional()
+  .transform((v) => (v === '' ? null : v));
+
 // ---------------------------------------------------------------------------
 // Auth / users
 // ---------------------------------------------------------------------------
@@ -106,6 +116,19 @@ export const loginSchema = z.object({
 
 export const refreshSchema = z.object({
   refreshToken: z.string({ error: 'Refresh token es requerido' }).min(1, 'Refresh token es requerido').max(2048),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: emailSchema,
+});
+
+export const resetPasswordSchema = z.object({
+  token: z
+    .string({ error: 'El código de recuperación es obligatorio' })
+    .trim()
+    .min(16, 'El código de recuperación no es válido')
+    .max(256, 'El código de recuperación no es válido'),
+  password: passwordSchema,
 });
 
 export const updateProfileSchema = z.object({
@@ -149,9 +172,19 @@ export const carSchema = z.object({
   vin: optionalText(50),
   tireSize: optionalText(50),
   oilType: optionalText(50),
+  imagePath: nullableUploadPathSchema,
 });
 
 export const carUpdateSchema = carSchema.partial();
+
+export const publicBookShareConfigSchema = z.object({
+  enabled: z.boolean({ error: 'Debes indicar si el enlace público está activo' }),
+  hidePrices: z.boolean().optional().default(false),
+  expiresInDays: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(1).max(3650).nullable().optional()
+  ),
+});
 
 export const shareCarSchema = z.object({
   identifier: requiredText(100, 'El nombre de usuario o email'),
@@ -216,6 +249,8 @@ export const inventoryPartSchema = z.object({
   partNumber: optionalText(50),
   price: z.preprocess(emptyToUndefined, money('El precio').optional()),
   stock: optionalNonNegativeInt('El stock'),
+  minStock: optionalNonNegativeInt('El stock mínimo'),
+  compatibleCarIds: z.array(idSchema).max(100, 'Demasiados vehículos vinculados').optional(),
   purchaseUrl: z.preprocess(
     emptyToUndefined,
     z
@@ -276,6 +311,21 @@ export const fuelLogSchema = z.object({
   totalCost: z.preprocess(emptyToUndefined, money('El coste total').optional()),
   isFullTank: z.boolean().optional().default(true),
 });
+
+// ---------------------------------------------------------------------------
+// Fixed Expenses (TCO: Insurance, Road Tax / IVTM, ITV Fees, Parking, Tolls)
+// ---------------------------------------------------------------------------
+
+export const fixedExpenseSchema = z.object({
+  category: requiredText(50, 'La categoría del gasto'),
+  description: requiredText(255, 'La descripción del gasto'),
+  amount: money('El importe'),
+  date: dateField('La fecha'),
+  validUntil: z.preprocess(emptyToUndefined, dateField('La fecha de vigencia').nullable().optional()),
+  documentPath: nullableUploadPathSchema,
+});
+
+export type FixedExpenseInput = z.infer<typeof fixedExpenseSchema>;
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type CarInput = z.infer<typeof carSchema>;

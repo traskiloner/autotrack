@@ -142,6 +142,44 @@ El AAB queda en `frontend/android/app/build/outputs/bundle/release/app-release.a
 | `docker: command not found` | El nodo de Jenkins no tiene Docker |
 | Build muy lento | Comprueba que el volumen `gradle-cache` se monta (`args` del agente) |
 | Fallo de SDK/licencias | Actualiza versiones de plataforma/build-tools en `frontend/android/ci/Dockerfile` (deben coincidir con `compileSdkVersion` de `variables.gradle`) |
+| `Cannot run program "git": Failed to exec spawn helper` (`JDK version mismatch`) | El paquete OpenJDK del servidor donde corre Jenkins se actualizó en caliente (`apt upgrade` / `unattended-upgrades`) mientras Jenkins seguía en ejecución. Reinicia Jenkins (`sudo systemctl restart jenkins`) y añade `-Djdk.lang.Process.launchMechanism=VFORK` en `JAVA_OPTS` (ver sección 11 ter) |
+| `Could not update commit status` al clonar | En la configuración de *Branch Sources* del job Multibranch se seleccionó otra credencial (p. ej. `docker-hub-credentials`) en vez de un Personal Access Token de GitHub con permiso `repo:status` |
+
+## 11 ter. Error `Failed to exec spawn helper` en el servidor de Jenkins
+
+Si en `Checkout SCM` aparece:
+
+```
+Caused by: java.io.IOException: Cannot run program "git": Failed to exec spawn helper: pid: ..., exit code: 1
+Possible reasons:
+  - Spawn helper ran into JDK version mismatch
+```
+
+**Causa:** En Linux (Debian/Ubuntu/Raspberry Pi OS), cuando `apt` o `unattended-upgrades` actualiza `openjdk-21-jre-headless` en segundo plano, el binario `/usr/lib/jvm/.../lib/jspawnhelper` en disco pasa a la nueva versión menor mientras el proceso JVM de Jenkins en memoria sigue en la anterior. Por seguridad, `jspawnhelper` comprueba que ambas versiones coincidan exactamente y rechaza lanzar cualquier subproceso (`git`, `sh`, `docker`).
+
+**Solución inmediata:**
+
+```bash
+sudo systemctl restart jenkins
+# (o `docker restart <contenedor-jenkins>` si Jenkins corre en Docker)
+```
+
+**Prevención permanente frente a futuras actualizaciones automáticas de OpenJDK:**
+
+Configura el mecanismo `VFORK` en el servicio de Jenkins para no depender de `jspawnhelper`:
+
+```bash
+sudo systemctl edit jenkins
+```
+
+Añade:
+
+```ini
+[Service]
+Environment="JAVA_OPTS=-Djava.awt.headless=true -Djdk.lang.Process.launchMechanism=VFORK"
+```
+
+Y aplica los cambios con `sudo systemctl daemon-reload && sudo systemctl restart jenkins`.
 
 ## 11 bis. Nodo de Jenkins con CPU ARM (aarch64)
 

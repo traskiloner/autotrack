@@ -127,16 +127,24 @@ export async function initDb() {
     },
   });
 
-  // 3. Clean up expired refresh tokens
+  // 3. Clean up expired refresh and password reset tokens
   try {
-    const deleted = await prisma.refreshToken.deleteMany({
-      where: { expires_at: { lt: new Date() } },
-    });
-    if (deleted.count > 0) {
-      logger.info({ count: deleted.count }, 'Cleaned up expired refresh tokens');
+    const [deletedRefresh, deletedReset] = await Promise.all([
+      prisma.refreshToken.deleteMany({
+        where: { expires_at: { lt: new Date() } },
+      }),
+      prisma.passwordResetToken.deleteMany({
+        where: { expires_at: { lt: new Date() } },
+      }),
+    ]);
+    if (deletedRefresh.count > 0 || deletedReset.count > 0) {
+      logger.info(
+        { refreshCount: deletedRefresh.count, resetCount: deletedReset.count },
+        'Cleaned up expired auth tokens'
+      );
     }
   } catch (err) {
-    logger.warn({ err }, 'Could not clean up expired refresh tokens');
+    logger.warn({ err }, 'Could not clean up expired auth tokens');
   }
 }
 

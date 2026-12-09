@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { User, Mail, Lock, Save, Loader2, AlertCircle, CheckCircle2, LogOut, Shield } from 'lucide-react';
+import { User, Mail, Lock, Save, Loader2, AlertCircle, CheckCircle2, LogOut, Shield, Bell } from 'lucide-react';
 import { PrivacyPolicyModal } from '../components/PrivacyPolicyModal';
+import {
+  areDeviceNotificationsEnabled,
+  setDeviceNotificationsEnabled,
+  getDeviceNotificationsPermission,
+  requestDeviceNotificationsPermission,
+} from '../lib/notifications';
 
 export const Profile: React.FC = () => {
   const { user, login, logout, apiFetch } = useAuth();
@@ -23,6 +29,27 @@ export const Profile: React.FC = () => {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
+
+  const [notifEnabled, setNotifEnabled] = useState<boolean>(() => areDeviceNotificationsEnabled());
+  const [notifPermission, setNotifPermission] = useState<'granted' | 'denied' | 'prompt' | 'unsupported'>('prompt');
+
+  useEffect(() => {
+    getDeviceNotificationsPermission().then(setNotifPermission);
+  }, []);
+
+  const handleToggleDeviceNotifications = async () => {
+    if (!notifEnabled) {
+      const perm = await requestDeviceNotificationsPermission();
+      setNotifPermission(perm);
+      if (perm === 'granted') {
+        setDeviceNotificationsEnabled(true);
+        setNotifEnabled(true);
+      }
+    } else {
+      setDeviceNotificationsEnabled(false);
+      setNotifEnabled(false);
+    }
+  };
 
   const handleSendTestEmail = async () => {
     setTestLoading(true);
@@ -356,6 +383,36 @@ export const Profile: React.FC = () => {
           </button>
         </div>
       )}
+
+      <div className="glass-card animate-fade-in" style={{ padding: '28px', marginTop: '24px' }}>
+        <h2 style={{ fontSize: '1.2rem', marginBottom: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <Bell size={20} style={{ color: 'var(--primary)' }} /> Notificaciones en este Dispositivo
+        </h2>
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '16px', lineHeight: '1.5' }}>
+          Recibe recordatorios proactivos en tu móvil Android o navegador cuando se acerque una revisión programada (&lt; 1.000 km o &lt; 15 días) o cuando venza.
+        </p>
+
+        {notifPermission === 'denied' && (
+          <div style={{ fontSize: '0.82rem', color: 'var(--warning)', marginBottom: '14px' }}>
+            ⚠️ El permiso de notificaciones está bloqueado en los ajustes del sistema o navegador. Habilítalo en los ajustes de la aplicación para recibir avisos.
+          </div>
+        )}
+
+        <button
+          type="button"
+          className={notifEnabled && notifPermission === 'granted' ? 'btn-secondary' : 'btn-primary'}
+          style={{ width: '100%', padding: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+          onClick={handleToggleDeviceNotifications}
+          disabled={notifPermission === 'unsupported'}
+        >
+          <Bell size={18} />
+          {notifPermission === 'unsupported'
+            ? 'Notificaciones no soportadas en este entorno'
+            : notifEnabled && notifPermission === 'granted'
+            ? '✓ Notificaciones activas (pulsar para silenciar)'
+            : 'Activar notificaciones proactivas'}
+        </button>
+      </div>
 
       <div className="glass-card animate-fade-in" style={{ padding: '28px', marginTop: '24px' }}>
         <h2 style={{ fontSize: '1.2rem', marginBottom: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>

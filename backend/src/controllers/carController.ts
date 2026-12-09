@@ -1,4 +1,5 @@
-import { Response } from 'express';
+import { Request, Response } from 'express';
+import crypto from 'crypto';
 import { AuthenticatedRequest } from '../middlewares/auth';
 import prisma from '../db';
 import { sendCarSharedEmail, sendCarUnsharedEmail } from '../services/emailService';
@@ -33,7 +34,10 @@ export async function getCars(req: AuthenticatedRequest, res: Response) {
           select: { date: true, mileage: true },
         },
         fuel_logs: {
-          select: { date: true, mileage: true },
+          select: { date: true, mileage: true, total_cost: true },
+        },
+        fixed_expenses: {
+          select: { amount: true },
         },
       },
       orderBy: { created_at: 'desc' },
@@ -48,11 +52,16 @@ export async function getCars(req: AuthenticatedRequest, res: Response) {
         ...car.maintenances,
         ...car.fuel_logs,
       ]);
-      const { maintenances: _m, fuel_logs: _f, ...carRest } = car;
+      const totalFuelCost = car.fuel_logs.reduce((acc, f) => acc + Number(f.total_cost || 0), 0);
+      const totalFixedCost = car.fixed_expenses.reduce((acc, e) => acc + Number(e.amount || 0), 0);
+      const { maintenances: _m, fuel_logs: _f, fixed_expenses: _e, ...carRest } = car;
       return {
         ...carRest,
+        public_share_token: car.user_id === userId ? car.public_share_token : null,
         access,
         avg_daily_km: Number(avgDailyKm.toFixed(2)),
+        total_fuel_cost: Number(totalFuelCost.toFixed(2)),
+        total_fixed_expenses_cost: Number(totalFixedCost.toFixed(2)),
       };
     });
 
@@ -92,7 +101,10 @@ export async function getCarById(req: AuthenticatedRequest, res: Response) {
           select: { date: true, mileage: true },
         },
         fuel_logs: {
-          select: { date: true, mileage: true },
+          select: { date: true, mileage: true, total_cost: true },
+        },
+        fixed_expenses: {
+          select: { amount: true },
         },
       },
     });
@@ -110,12 +122,17 @@ export async function getCarById(req: AuthenticatedRequest, res: Response) {
       ...car.maintenances,
       ...car.fuel_logs,
     ]);
-    const { maintenances: _m, fuel_logs: _f, ...carRest } = car;
+    const totalFuelCost = car.fuel_logs.reduce((acc, f) => acc + Number(f.total_cost || 0), 0);
+    const totalFixedCost = car.fixed_expenses.reduce((acc, e) => acc + Number(e.amount || 0), 0);
+    const { maintenances: _m, fuel_logs: _f, fixed_expenses: _e, ...carRest } = car;
 
     res.json({
       ...carRest,
+      public_share_token: car.user_id === userId ? car.public_share_token : null,
       access,
       avg_daily_km: Number(avgDailyKm.toFixed(2)),
+      total_fuel_cost: Number(totalFuelCost.toFixed(2)),
+      total_fixed_expenses_cost: Number(totalFixedCost.toFixed(2)),
     });
   } catch (err) {
     logger.error({ err }, 'Error fetching car');
@@ -125,7 +142,7 @@ export async function getCarById(req: AuthenticatedRequest, res: Response) {
 
 export async function createCar(req: AuthenticatedRequest, res: Response) {
   const userId = req.user?.id;
-  const { brand, model, year, licensePlate, color, mileage, engineCode, vin, tireSize, oilType } = req.body;
+  const { brand, model, year, licensePlate, color, mileage, engineCode, vin, tireSize, oilType, imagePath } = req.body;
 
   if (!brand || !model || !year || !licensePlate) {
     return res.status(400).json({ message: 'Faltan campos obligatorios' });
@@ -145,6 +162,7 @@ export async function createCar(req: AuthenticatedRequest, res: Response) {
         vin: vin || null,
         tire_size: tireSize || null,
         oil_type: oilType || null,
+        image_path: imagePath || null,
       },
     });
 
@@ -175,7 +193,7 @@ export async function createCar(req: AuthenticatedRequest, res: Response) {
 export async function updateCar(req: AuthenticatedRequest, res: Response) {
   const userId = req.user?.id;
   const carId = req.params.id;
-  const { brand, model, year, licensePlate, color, mileage, engineCode, vin, tireSize, oilType } = req.body;
+  const { brand, model, year, licensePlate, color, mileage, engineCode, vin, tireSize, oilType, imagePath } = req.body;
 
   try {
     // Owner or shared user with can_edit: true can update car metadata
@@ -208,12 +226,18 @@ export async function updateCar(req: AuthenticatedRequest, res: Response) {
         vin: vin !== undefined ? vin : undefined,
         tire_size: tireSize !== undefined ? tireSize : undefined,
         oil_type: oilType !== undefined ? oilType : undefined,
+        image_path: imagePath !== undefined ? imagePath : undefined,
       },
     });
+
+    if (imagePath !== undefined && checkAccess.image_path && checkAccess.image_path !== imagePath) {
+      deleteUploadedFile(checkAccess.image_path);
+    }
 
     const access: 'owner' | 'editor' = checkAccess.user_id === userId ? 'owner' : 'editor';
     res.json({
       ...updatedCar,
+      public_share_token: checkAccess.user_id === userId ? updatedCar.public_share_token : null,
       access,
     });
   } catch (err) {
@@ -238,17 +262,24 @@ export async function deleteCar(req: AuthenticatedRequest, res: Response) {
       return res.status(404).json({ message: 'Coche no encontrado o no autorizado' });
     }
 
-    // Clean up uploaded documents belonging to this car
-    const docs = await prisma.maintenance.findMany({
-      where: {
-        car_id: Number(carId),
-        document_path: { not: null },
-      },
-      select: { document_path: true },
-    });
+    // Clean up uploaded documents and car photo belonging to this car
+    const [docs, expenseDocs] = await Promise.all([
+      prisma.maintenance.findMany({
+        where: { car_id: Number(carId), document_path: { not: null } },
+        select: { document_path: true },
+      }),
+      prisma.fixedExpense.findMany({
+        where: { car_id: Number(carId), document_path: { not: null } },
+        select: { document_path: true },
+      }),
+    ]);
 
+    deleteUploadedFile(checkOwnership.image_path);
     for (const d of docs) {
       deleteUploadedFile(d.document_path);
+    }
+    for (const e of expenseDocs) {
+      deleteUploadedFile(e.document_path);
     }
 
     await prisma.car.delete({
@@ -504,6 +535,144 @@ export async function updateCarShare(req: AuthenticatedRequest, res: Response) {
   } catch (err) {
     logger.error({ err }, 'Error updating car share permission');
     res.status(500).json({ message: 'Error al actualizar el permiso de acceso' });
+  }
+}
+
+export async function configurePublicCarBook(req: AuthenticatedRequest, res: Response) {
+  const userId = req.user?.id;
+  const carId = Number(req.params.carId);
+  const { enabled, hidePrices, expiresInDays } = req.body;
+
+  try {
+    const car = await prisma.car.findFirst({
+      where: {
+        id: carId,
+        user_id: userId,
+      },
+    });
+
+    if (!car) {
+      return res.status(403).json({
+        message: 'Solo el propietario puede configurar el libro de mantenimiento público',
+      });
+    }
+
+    if (!enabled) {
+      await prisma.car.update({
+        where: { id: carId },
+        data: {
+          public_share_token: null,
+          public_share_expires_at: null,
+          public_share_hide_prices: false,
+        },
+      });
+      return res.json({
+        public_share_token: null,
+        public_share_hide_prices: false,
+        public_share_expires_at: null,
+      });
+    }
+
+    const token = car.public_share_token || crypto.randomBytes(24).toString('hex');
+    const expiresAt =
+      expiresInDays && Number(expiresInDays) > 0
+        ? new Date(Date.now() + Number(expiresInDays) * 24 * 60 * 60 * 1000)
+        : null;
+
+    const updated = await prisma.car.update({
+      where: { id: carId },
+      data: {
+        public_share_token: token,
+        public_share_hide_prices: Boolean(hidePrices),
+        public_share_expires_at: expiresAt,
+      },
+      select: {
+        public_share_token: true,
+        public_share_hide_prices: true,
+        public_share_expires_at: true,
+      },
+    });
+
+    res.json(updated);
+  } catch (err) {
+    logger.error({ err }, 'Error configuring public car book');
+    res.status(500).json({ message: 'Error al configurar el enlace público del libro de mantenimiento' });
+  }
+}
+
+export async function getPublicCarBook(req: Request, res: Response) {
+  const rawToken = req.params.token;
+  if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16 || rawToken.length > 128) {
+    return res.status(404).json({ message: 'Libro de mantenimiento no encontrado o enlace caducado' });
+  }
+
+  try {
+    const car = await prisma.car.findUnique({
+      where: { public_share_token: rawToken },
+      include: {
+        maintenances: {
+          include: { parts: true },
+          orderBy: [{ date: 'desc' }, { created_at: 'desc' }],
+        },
+      },
+    });
+
+    if (!car) {
+      return res.status(404).json({ message: 'Libro de mantenimiento no encontrado o enlace revocado' });
+    }
+
+    if (car.public_share_expires_at && car.public_share_expires_at < new Date()) {
+      return res.status(410).json({ message: 'Este enlace temporal del libro de mantenimiento ha caducado' });
+    }
+
+    const hidePrices = Boolean(car.public_share_hide_prices);
+
+    const maintenances = car.maintenances.map((m) => {
+      const checklist = Array.isArray(m.checklist)
+        ? m.checklist.filter((item): item is string => typeof item === 'string')
+        : [];
+      return {
+        id: m.id,
+        description: m.description,
+        details: m.details,
+        mileage: m.mileage,
+        cost: hidePrices ? null : Number(m.cost || 0),
+        date: m.date,
+        category: m.category,
+        checklist,
+        parts: m.parts.map((p) => ({
+          id: p.id,
+          part_name: p.part_name,
+          brand: p.brand,
+          part_number: p.part_number,
+          quantity: p.quantity || 1,
+          price: hidePrices ? null : Number(p.price || 0),
+        })),
+      };
+    });
+
+    res.json({
+      car: {
+        brand: car.brand,
+        model: car.model,
+        year: car.year,
+        license_plate: car.license_plate,
+        color: car.color,
+        mileage: car.mileage || 0,
+        engine_code: car.engine_code,
+        vin: car.vin,
+        tire_size: car.tire_size,
+        oil_type: car.oil_type,
+        image_path: car.image_path,
+      },
+      hide_prices: hidePrices,
+      expires_at: car.public_share_expires_at,
+      generated_at: new Date().toISOString(),
+      maintenances,
+    });
+  } catch (err) {
+    logger.error({ err }, 'Error fetching public car book');
+    res.status(500).json({ message: 'Error al cargar el libro de mantenimiento digital' });
   }
 }
 

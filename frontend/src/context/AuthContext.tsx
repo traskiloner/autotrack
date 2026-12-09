@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { getApiBaseUrl } from '../lib/mediaUrl';
 
 interface User {
   id: number;
@@ -12,6 +13,8 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   loading: boolean;
+  isOfflineMode: boolean;
+  lastCacheSyncAt: string | null;
   login: (token: string, user: User, refreshToken?: string) => void;
   registerUser: (token: string, user: User, refreshToken?: string) => void;
   logout: () => void;
@@ -20,18 +23,55 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const OFFLINE_CACHE_PREFIX = 'autotrack_offline_cache_';
+
 // Shared singleton promise to avoid race conditions when multiple requests return 401
 let refreshPromise: Promise<string | null> | null = null;
+
+function buildCacheKey(userId: number | undefined, path: string): string {
+  return `${OFFLINE_CACHE_PREFIX}u${userId || 0}_${path}`;
+}
+
+function clearUserOfflineCache() {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(OFFLINE_CACHE_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage cleanup error
+  }
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isOfflineMode, setIsOfflineMode] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [lastCacheSyncAt, setLastCacheSyncAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOfflineMode(false);
+    const handleOffline = () => setIsOfflineMode(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const logout = useCallback(() => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     localStorage.removeItem('refreshToken');
+    clearUserOfflineCache();
     setToken(null);
     setUser(null);
   }, []);
@@ -67,10 +107,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [logout]);
 
   const apiFetch = useCallback(async <T = any>(path: string, options: RequestInit = {}): Promise<T> => {
-    const apiBase =
-      import.meta.env.VITE_API_URL ||
-      (typeof window !== 'undefined' && window.location.port === '5173' ? 'http://localhost:5001' : '');
+    const apiBase = getApiBaseUrl();
     const url = `${apiBase}${path}`;
+    const method = (options.method || 'GET').toUpperCase();
+    const isCacheableGet = method === 'GET' && path.startsWith('/api/') && !path.startsWith('/api/admin/setup-check');
+
+    let currentUserId = user?.id;
+    if (!currentUserId) {
+      try {
+        const rawUser = localStorage.getItem('user');
+        if (rawUser) currentUserId = JSON.parse(rawUser)?.id;
+      } catch {
+        // Ignore
+      }
+    }
 
     const headers = new Headers(options.headers || {});
     const currentToken = token || localStorage.getItem('token');
@@ -81,17 +131,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       headers.set('Content-Type', 'application/json');
     }
 
-    let res = await fetch(url, {
-      ...options,
-      headers,
-    });
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...options,
+        headers,
+      });
+    } catch (networkErr) {
+      // Offline read-cache fallback for GET requests (e.g. underground garage without signal)
+      if (isCacheableGet) {
+        try {
+          const cachedRaw = localStorage.getItem(buildCacheKey(currentUserId, path));
+          if (cachedRaw) {
+            const parsedCache = JSON.parse(cachedRaw) as { timestamp: string; data: T };
+            setIsOfflineMode(true);
+            setLastCacheSyncAt(parsedCache.timestamp);
+            return parsedCache.data;
+          }
+        } catch {
+          // Ignore malformed cache
+        }
+      }
+      setIsOfflineMode(true);
+      throw new Error(
+        method === 'GET'
+          ? 'Sin conexión al servidor y sin datos guardados en caché para esta vista.'
+          : 'No se puede guardar cambios sin conexión a Internet.'
+      );
+    }
 
     if (!res.ok) {
       const currentRefreshToken = localStorage.getItem('refreshToken');
       const isAuthEndpoint =
         path.startsWith('/api/auth/refresh') ||
         path.startsWith('/api/auth/login') ||
-        path.startsWith('/api/auth/register');
+        path.startsWith('/api/auth/register') ||
+        path.startsWith('/api/auth/forgot-password') ||
+        path.startsWith('/api/auth/reset-password');
 
       if (res.status === 401 && currentRefreshToken && !isAuthEndpoint) {
         if (!refreshPromise) {
@@ -113,7 +189,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
             } catch (err) {
               console.error('Error refreshing token:', err);
-              logout();
               return null;
             } finally {
               refreshPromise = null;
@@ -161,20 +236,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error(errorMessage);
     }
 
+    setIsOfflineMode(false);
+
     if (res.status === 204) return null as T;
 
     try {
-      return (await res.json()) as T;
+      const jsonData = (await res.json()) as T;
+      if (isCacheableGet && currentToken) {
+        try {
+          const nowIso = new Date().toISOString();
+          localStorage.setItem(
+            buildCacheKey(currentUserId, path),
+            JSON.stringify({ timestamp: nowIso, data: jsonData })
+          );
+          setLastCacheSyncAt(nowIso);
+        } catch {
+          // Ignore quota exceeded
+        }
+      }
+      return jsonData;
     } catch {
       return null as T;
     }
-  }, [token, login, logout]);
+  }, [token, user?.id, login, logout]);
 
   const value: AuthContextType = {
     token,
     user,
     isAuthenticated: !!token,
     loading,
+    isOfflineMode,
+    lastCacheSyncAt,
     login,
     registerUser,
     logout,

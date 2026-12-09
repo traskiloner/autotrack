@@ -25,12 +25,25 @@ model User {
   // Incremented whenever all sessions of the user must be invalidated
   // (password change, account disabled, role change...).
   token_version  Int             @default(0)
-  cars           Car[]
-  inventory      InventoryPart[]
-  shared_cars    CarShare[]
-  refresh_tokens RefreshToken[]
+  cars                  Car[]
+  inventory             InventoryPart[]
+  shared_cars           CarShare[]
+  refresh_tokens        RefreshToken[]
+  password_reset_tokens PasswordResetToken[]
 
   @@map("users")
+}
+
+model PasswordResetToken {
+  id         Int      @id @default(autoincrement())
+  user_id    Int
+  token_hash String   @unique @db.VarChar(64)
+  expires_at DateTime @db.Timestamp()
+  created_at DateTime @default(now()) @db.Timestamp()
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@map("password_reset_tokens")
 }
 
 model RefreshToken {
@@ -66,16 +79,23 @@ model Car {
   mileage       Int?               @default(0)
   engine_code   String?            @db.VarChar(50)
   vin           String?            @db.VarChar(50)
-  tire_size     String?            @db.VarChar(50)
-  oil_type      String?            @db.VarChar(50)
-  created_at    DateTime?          @default(now()) @db.Timestamp()
-  user          User               @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  maintenances  Maintenance[]
-  alerts        MaintenanceAlert[]
-  fuel_logs     FuelLog[]
-  shares        CarShare[]
+  tire_size                String?            @db.VarChar(50)
+  oil_type                 String?            @db.VarChar(50)
+  image_path               String?            @db.VarChar(255)
+  public_share_token       String?            @unique @db.VarChar(64)
+  public_share_hide_prices Boolean            @default(false)
+  public_share_expires_at  DateTime?          @db.Timestamp()
+  created_at               DateTime?          @default(now()) @db.Timestamp()
+  user                     User               @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  maintenances             Maintenance[]
+  alerts                   MaintenanceAlert[]
+  fuel_logs                FuelLog[]
+  fixed_expenses           FixedExpense[]
+  shares                   CarShare[]
+  compatible_parts         InventoryPartCar[]
 
   @@index([user_id])
+  @@index([image_path])
   @@map("cars")
 }
 
@@ -100,20 +120,33 @@ model Maintenance {
 }
 
 model InventoryPart {
-  id           Int       @id @default(autoincrement())
-  user_id      Int
-  name         String    @db.VarChar(100)
-  brand        String?   @db.VarChar(50)
-  part_number  String?   @db.VarChar(50)
-  price        Decimal?  @default(0.00) @db.Decimal(10, 2)
-  stock        Int?      @default(0)
-  purchase_url String?   @db.Text
-  created_at   DateTime? @default(now()) @db.Timestamp()
-  user         User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  parts        Part[]
+  id              Int                @id @default(autoincrement())
+  user_id         Int
+  name            String             @db.VarChar(100)
+  brand           String?            @db.VarChar(50)
+  part_number     String?            @db.VarChar(50)
+  price           Decimal?           @default(0.00) @db.Decimal(10, 2)
+  stock           Int?               @default(0)
+  min_stock       Int                @default(0)
+  purchase_url    String?            @db.Text
+  created_at      DateTime?          @default(now()) @db.Timestamp()
+  user            User               @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  parts           Part[]
+  compatible_cars InventoryPartCar[]
 
   @@index([user_id])
   @@map("inventory_parts")
+}
+
+model InventoryPartCar {
+  inventory_part_id Int
+  car_id            Int
+  inventory_part    InventoryPart @relation(fields: [inventory_part_id], references: [id], onDelete: Cascade)
+  car               Car           @relation(fields: [car_id], references: [id], onDelete: Cascade)
+
+  @@id([inventory_part_id, car_id])
+  @@index([car_id])
+  @@map("inventory_part_cars")
 }
 
 model Part {
@@ -135,20 +168,39 @@ model Part {
 }
 
 model MaintenanceAlert {
-  id              Int       @id @default(autoincrement())
-  car_id          Int
-  description     String    @db.VarChar(255)
-  target_date     DateTime? @db.Date
-  target_mileage  Int?
-  is_periodic     Boolean   @default(false)
-  interval_km     Int?
-  interval_months Int?
-  is_completed    Boolean?  @default(false)
-  created_at      DateTime? @default(now()) @db.Timestamp()
-  car             Car       @relation(fields: [car_id], references: [id], onDelete: Cascade)
+  id                  Int       @id @default(autoincrement())
+  car_id              Int
+  description         String    @db.VarChar(255)
+  target_date         DateTime? @db.Date
+  target_mileage      Int?
+  is_periodic         Boolean   @default(false)
+  interval_km         Int?
+  interval_months     Int?
+  is_completed        Boolean?  @default(false)
+  last_notified_at    DateTime? @db.Timestamp()
+  last_notified_state String?   @db.VarChar(20)
+  created_at          DateTime? @default(now()) @db.Timestamp()
+  car                 Car       @relation(fields: [car_id], references: [id], onDelete: Cascade)
 
   @@index([car_id])
   @@map("maintenance_alerts")
+}
+
+model FixedExpense {
+  id            Int       @id @default(autoincrement())
+  car_id        Int
+  category      String    @default("Seguro") @db.VarChar(50)
+  description   String    @db.VarChar(255)
+  amount        Decimal   @db.Decimal(10, 2)
+  date          DateTime  @db.Date
+  valid_until   DateTime? @db.Date
+  document_path String?   @db.VarChar(255)
+  created_at    DateTime  @default(now()) @db.Timestamp()
+  car           Car       @relation(fields: [car_id], references: [id], onDelete: Cascade)
+
+  @@index([car_id])
+  @@index([document_path])
+  @@map("fixed_expenses")
 }
 
 model FuelLog {

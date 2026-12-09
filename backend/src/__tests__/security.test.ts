@@ -11,9 +11,15 @@ import {
   fuelLogSchema,
   alertSchema,
   sharePermissionSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  fixedExpenseSchema,
+  publicBookShareConfigSchema,
+  inventoryPartSchema,
   calculateAverageDailyMileage,
   evaluateAlertRemaining,
   getNextVehicleRevisionSummary,
+  parseReceiptOcrText,
 } from '@autotrack/shared';
 
 describe('Security & Validation Tests', () => {
@@ -293,6 +299,122 @@ describe('Security & Validation Tests', () => {
       expect(picked?.alert.id).toBe(11);
       expect(picked?.remainingKm).toBe(1500);
       expect(picked?.timeLabel).toBe('~1 mes est.');
+    });
+  });
+
+  describe('OCR Receipt Parser, TCO Expenses, Password Reset & Public Book Validation', () => {
+    it('extracts fuel liters, price/L, total cost and date from Spanish gas station receipt text', () => {
+      const ticketText = `
+        ESTACION DE SERVICIO AUTOTRACK
+        FECHA: 08/12/2026  18:42
+        PRODUCTO: GASOLEO A
+        VOLUMEN: 42,50 L
+        PRECIO/L: 1,489 EUR/L
+        TOTAL A PAGAR: 63,28 EUR
+      `;
+      const parsed = parseReceiptOcrText(ticketText);
+      expect(parsed.date).toBe('2026-12-08');
+      expect(parsed.liters).toBe(42.5);
+      expect(parsed.pricePerLiter).toBe(1.489);
+      expect(parsed.totalCost).toBe(63.28);
+    });
+
+    it('extracts workshop invoice mileage, date and total cost', () => {
+      const invoiceText = `
+        TALLERES MECANICOS
+        Fecha factura: 2026-11-25
+        Kilometros: 142.850
+        Cambio kit distribucion y bomba
+        IMPORTE TOTAL: 540,90 €
+      `;
+      const parsed = parseReceiptOcrText(invoiceText);
+      expect(parsed.date).toBe('2026-11-25');
+      expect(parsed.mileage).toBe(142850);
+      expect(parsed.totalCost).toBe(540.9);
+    });
+
+    it('validates fixed expenses, inventory compatibility, car photo path and password reset schemas', () => {
+      expect(
+        fixedExpenseSchema.safeParse({
+          category: 'Seguro',
+          description: 'Póliza anual Todo Riesgo',
+          amount: 485.5,
+          date: '2026-12-01',
+          validUntil: '2027-12-01',
+          documentPath: '/uploads/173000-poliza.pdf',
+        }).success
+      ).toBe(true);
+
+      // Reject path traversal in car imagePath
+      expect(
+        carSchema.safeParse({
+          brand: 'Seat',
+          model: 'León',
+          year: 2021,
+          licensePlate: '1234BBB',
+          imagePath: '../../etc/passwd',
+        }).success
+      ).toBe(false);
+
+      // Allow clearing imagePath with empty string -> null
+      const clearedCar = carSchema.safeParse({
+        brand: 'Seat',
+        model: 'León',
+        year: 2021,
+        licensePlate: '1234BBB',
+        imagePath: '',
+      });
+      expect(clearedCar.success).toBe(true);
+      if (clearedCar.success) {
+        expect(clearedCar.data.imagePath).toBeNull();
+      }
+
+      // Inventory with minStock and compatibleCarIds
+      expect(
+        inventoryPartSchema.safeParse({
+          name: 'Filtro Aceite',
+          stock: 2,
+          minStock: 1,
+          compatibleCarIds: [1, 3],
+        }).success
+      ).toBe(true);
+
+      // Public book config
+      expect(
+        publicBookShareConfigSchema.safeParse({
+          enabled: true,
+          hidePrices: true,
+          expiresInDays: 30,
+        }).success
+      ).toBe(true);
+
+      // Password recovery schemas
+      expect(forgotPasswordSchema.safeParse({ email: 'user@example.com' }).success).toBe(true);
+      expect(resetPasswordSchema.safeParse({ token: 'short', password: 'validPassword123' }).success).toBe(false);
+      expect(
+        resetPasswordSchema.safeParse({
+          token: 'a'.repeat(48),
+          password: 'validPassword123',
+        }).success
+      ).toBe(true);
+    });
+
+    it('protects fixed expenses and public book configuration endpoints', async () => {
+      const expRes = await request(app).get('/api/expenses');
+      expect(expRes.status).toBe(401);
+
+      const pubCfgRes = await request(app)
+        .put('/api/cars/1/public-book')
+        .send({ enabled: true, hidePrices: true });
+      expect(pubCfgRes.status).toBe(401);
+
+      const invalidPublicBook = await request(app).get('/api/public/car/short');
+      expect(invalidPublicBook.status).toBe(404);
+
+      const badResetRes = await request(app)
+        .post('/api/auth/reset-password')
+        .send({ token: 'bad', password: '123' });
+      expect(badResetRes.status).toBe(400);
     });
   });
 });

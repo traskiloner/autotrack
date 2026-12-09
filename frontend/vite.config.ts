@@ -5,7 +5,11 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   optimizeDeps: {
-    include: ['@autotrack/shared', '@autotrack/shared/maintenanceSummary'],
+    include: [
+      '@autotrack/shared',
+      '@autotrack/shared/maintenanceSummary',
+      '@autotrack/shared/receiptOcr',
+    ],
   },
   build: {
     commonjsOptions: {

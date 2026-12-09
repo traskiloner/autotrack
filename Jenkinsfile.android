@@ -122,17 +122,21 @@ pipeline {
     post {
         always {
             script {
-                // Los ficheros creados como root deben volver a ser del usuario jenkins para poder limpiarlos
-                try {
-                    sh 'chown -R $(stat -c %u:%g .) . || true'
-                } catch (err) {
-                    echo "No se pudo ajustar permisos del workspace: ${err}"
-                }
-                // cleanWs necesita contexto de nodo; si el build falló antes de asignarlo no debe ocultar el error real
-                try {
-                    cleanWs()
-                } catch (err) {
-                    echo "cleanWs omitido: ${err}"
+                // Si el fallo ocurrió durante Checkout SCM antes de asignar workspace/contenedor,
+                // env.WORKSPACE no está disponible y llamar a sh o cleanWs lanzaría MissingContextVariableException.
+                if (env.WORKSPACE) {
+                    try {
+                        sh 'chown -R $(stat -c %u:%g .) . || true'
+                    } catch (err) {
+                        echo "No se pudo ajustar permisos del workspace: ${err}"
+                    }
+                    try {
+                        cleanWs()
+                    } catch (err) {
+                        echo "cleanWs omitido: ${err}"
+                    }
+                } else {
+                    echo 'Checkout falló antes de inicializar el workspace; se omite limpieza de contenedor.'
                 }
             }
         }

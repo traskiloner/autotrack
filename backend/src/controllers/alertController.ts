@@ -270,6 +270,8 @@ export async function updateAlert(req: AuthenticatedRequest, res: Response) {
         is_periodic: periodic,
         interval_km: periodic ? parsedIntervalKm : null,
         interval_months: periodic ? parsedIntervalMonths : null,
+        last_notified_at: null,
+        last_notified_state: null,
       },
     });
 

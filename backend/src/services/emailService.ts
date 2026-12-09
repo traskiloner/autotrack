@@ -201,3 +201,57 @@ export async function sendTestEmail(email: string, username: string) {
   `;
   await sendMail(email, title, baseTemplate(title, content));
 }
+
+export async function sendPasswordResetEmail(
+  email: string,
+  username: string,
+  resetToken: string,
+  resetUrl: string
+) {
+  const title = 'Recuperación de Contraseña - AutoTrack';
+  const content = `
+    <p>Hola <strong>${escapeHtml(username)}</strong>,</p>
+    <p>Hemos recibido una solicitud para restablecer la contraseña de tu cuenta en <strong>AutoTrack</strong>.</p>
+    <p>Puedes restablecerla haciendo clic en el siguiente enlace (válido durante 1 hora):</p>
+    <div class="highlight-box" style="text-align: center;">
+      <a href="${escapeHtml(resetUrl)}" style="display: inline-block; background: #8a2be2; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 6px; font-weight: 700;">
+        Restablecer mi contraseña
+      </a>
+    </div>
+    <p>Si estás usando la <strong>app Android</strong>, también puedes copiar y pegar directamente este código de recuperación:</p>
+    <div class="highlight-box" style="font-family: monospace; word-break: break-all; font-size: 14px; color: #f3e8ff;">
+      ${escapeHtml(resetToken)}
+    </div>
+    <p style="font-size: 13px; color: #9ca3af;">Si no has solicitado este cambio, puedes ignorar este mensaje con total tranquilidad.</p>
+  `;
+  await sendMail(email, title, baseTemplate(title, content));
+}
+
+export async function sendProactiveAlertReminderEmail(
+  email: string,
+  username: string,
+  carDetails: string,
+  alertDescription: string,
+  severity: 'warning' | 'overdue',
+  remainingDetails: string
+) {
+  const isOverdue = severity === 'overdue';
+  const title = isOverdue
+    ? `⚠️ Revisión Vencida: ${carDetails}`
+    : `🔔 Próxima Revisión: ${carDetails}`;
+  const content = `
+    <p>Hola <strong>${escapeHtml(username)}</strong>,</p>
+    <p>${
+      isOverdue
+        ? 'Una revisión o mantenimiento programado para tu vehículo ha alcanzado o superado su límite:'
+        : 'Te recordamos que se aproxima una revisión o mantenimiento programado para tu vehículo:'
+    }</p>
+    <div class="highlight-box">
+      <strong>Vehículo:</strong> ${escapeHtml(carDetails)}<br/>
+      <strong>Revisión:</strong> ${escapeHtml(alertDescription)}<br/>
+      <strong>Estado:</strong> ${escapeHtml(remainingDetails)}
+    </div>
+    <p>Accede a AutoTrack (web o app Android) para registrar el mantenimiento cuando lo hayas realizado.</p>
+  `;
+  await sendMail(email, title, baseTemplate(title, content));
+}

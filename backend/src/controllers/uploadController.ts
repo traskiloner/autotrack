@@ -103,6 +103,30 @@ export async function serveUploadedFile(req: Request, res: Response) {
     return res.status(400).json({ message: 'Ruta no válida' });
   }
 
+  const relativePath = `/uploads/${filename}`;
+
+  // Public car photo access for valid public digital maintenance book links
+  const publicToken = typeof req.query.publicToken === 'string' ? req.query.publicToken : '';
+  if (publicToken && publicToken.length >= 16 && publicToken.length <= 128) {
+    try {
+      if (!fs.existsSync(targetPath)) {
+        return res.status(404).json({ message: 'Archivo no encontrado' });
+      }
+      const publicCar = await prisma.car.findFirst({
+        where: {
+          public_share_token: publicToken,
+          image_path: relativePath,
+        },
+        select: { id: true, public_share_expires_at: true },
+      });
+      if (publicCar && (!publicCar.public_share_expires_at || publicCar.public_share_expires_at > new Date())) {
+        return res.sendFile(targetPath);
+      }
+    } catch (err) {
+      logger.warn({ err }, 'Error verifying public car image token');
+    }
+  }
+
   let token = '';
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -126,21 +150,29 @@ export async function serveUploadedFile(req: Request, res: Response) {
       return res.sendFile(targetPath);
     }
 
-    const relativePath = `/uploads/${filename}`;
-    const maintenance = await prisma.maintenance.findFirst({
-      where: {
-        document_path: relativePath,
-        car: {
-          OR: [
-            { user_id: decoded.id },
-            { shares: { some: { user_id: decoded.id } } },
-          ],
-        },
-      },
-      select: { id: true },
-    });
+    const carAccessFilter = {
+      OR: [
+        { user_id: decoded.id },
+        { shares: { some: { user_id: decoded.id } } },
+      ],
+    };
 
-    if (maintenance) {
+    const [maintenance, carPhoto, fixedExpense] = await Promise.all([
+      prisma.maintenance.findFirst({
+        where: { document_path: relativePath, car: carAccessFilter },
+        select: { id: true },
+      }),
+      prisma.car.findFirst({
+        where: { image_path: relativePath, ...carAccessFilter },
+        select: { id: true },
+      }),
+      prisma.fixedExpense.findFirst({
+        where: { document_path: relativePath, car: carAccessFilter },
+        select: { id: true },
+      }),
+    ]);
+
+    if (maintenance || carPhoto || fixedExpense) {
       return res.sendFile(targetPath);
     }
 
