@@ -193,19 +193,21 @@ AAPT2 ... Daemon startup failed
 Causa: Google solo publica `aapt2` (herramienta de build de Android) para Linux **x86_64**. En un servidor ARM (Raspberry Pi, Oracle Ampere, etc.) el binario no se puede ejecutar.
 Comprueba la arquitectura del servidor con `uname -m` (`aarch64` = ARM).
 
-Solución aplicada en `Jenkinsfile.android`: se fuerza `--platform linux/amd64` en el build de la imagen y en el contenedor. En ARM esto requiere emulación **qemu** en el host (una sola vez):
+Por qué no bastaba con instalar `qemu-user-static` en la imagen: la ejecución transparente de binarios x86_64 depende de `binfmt_misc`, que es una función del **kernel del host** (no de la imagen Docker) y además se pierde en cada reinicio del servidor. Sin ella, el kernel no reconoce el ELF x86_64 y `/bin/sh` intenta interpretarlo como script → `Syntax error: ")" unexpected`.
 
-```bash
-docker run --privileged --rm tonistiigi/binfmt --install amd64
-```
+Solución aplicada (no requiere tocar el host ni `--privileged`):
+
+1. `frontend/android/ci/Dockerfile` (solo en ARM64) descarga el `aapt2` x86_64 exacto de la versión de AGP (`ARG AAPT2_VERSION`) y crea el wrapper `/opt/aapt2/aapt2`, que lo ejecuta con `qemu-x86_64-static -L /` directamente (emulación en espacio de usuario). El propio `docker build` verifica que arranca (`aapt2 version` y modo daemon).
+2. `Jenkinsfile.android` detecta `uname -m = aarch64` y pasa `-Pandroid.aapt2FromMavenOverride=/opt/aapt2/aapt2` a Gradle. En x86_64 no se añade nada.
 
 Notas:
-- La compilación emulada es bastante más lenta (puede tardar 10-20 min o más).
-- Si en un servidor x86_64, la bandera es inocua.
-- Alternativa más rápida: ejecutar el job en un agente de Jenkins x86_64.
+- Solo `aapt2` va emulado; Java/Gradle/Node corren nativos en ARM, así que el impacto en tiempo es pequeño.
+- Al actualizar AGP en `frontend/android/build.gradle`, actualiza `AAPT2_VERSION` en el Dockerfile (formato `<agp>-<build>`, visible en el nombre `aapt2-<versión>-linux` del log de Gradle o en `https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2/maven-metadata.xml`).
+- Gradle mostrará `The option setting 'android.aapt2FromMavenOverride=...' is experimental`: es solo un aviso.
 
 ## 12. Mantenimiento
 
 - Al subir `compileSdkVersion` en `frontend/android/variables.gradle`, actualiza `platforms;android-XX` y `build-tools` en el Dockerfile de CI.
+- Al subir la versión de AGP (`com.android.tools.build:gradle`), actualiza `ARG AAPT2_VERSION` en `frontend/android/ci/Dockerfile` (ver sección 11 bis).
 - Capacitor y AGP requieren JDK 21; si cambian los requisitos, actualiza la imagen base.
 - Renueva la clave de la cuenta de servicio y actualiza la credencial `play-service-account-json` si la rotas.

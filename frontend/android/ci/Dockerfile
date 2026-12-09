@@ -38,3 +38,23 @@ RUN mkdir -p $ANDROID_HOME/cmdline-tools \
     && rm /tmp/cmdtools.zip \
     && yes | sdkmanager --licenses > /dev/null \
     && sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+# 4. aapt2 en nodos ARM64 SIN depender de binfmt_misc del host
+# Google solo publica aapt2 para Linux x86_64. Instalar qemu-user-static en la imagen NO registra
+# binfmt_misc (es una función del kernel del host y se pierde al reiniciar), por eso Gradle fallaba con
+# "aapt2: 1: Syntax error: \")\" unexpected". Aquí se descarga el aapt2 exacto de AGP y se envuelve en un
+# script que invoca qemu-x86_64-static directamente (emulación en espacio de usuario, sin privilegios).
+# Jenkinsfile.android lo pasa a Gradle con -Pandroid.aapt2FromMavenOverride=/opt/aapt2/aapt2.
+# IMPORTANTE: mantener AAPT2_VERSION alineada con com.android.tools.build:gradle (frontend/android/build.gradle).
+ARG AAPT2_VERSION=9.2.1-15009934
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
+      mkdir -p /opt/aapt2-x86_64 /opt/aapt2 \
+      && curl -fsSL "https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2/${AAPT2_VERSION}/aapt2-${AAPT2_VERSION}-linux.jar" -o /tmp/aapt2.jar \
+      && unzip -q -o /tmp/aapt2.jar aapt2 -d /opt/aapt2-x86_64 \
+      && chmod +x /opt/aapt2-x86_64/aapt2 \
+      && rm /tmp/aapt2.jar \
+      && printf '#!/bin/sh\nexec /usr/bin/qemu-x86_64-static -L / /opt/aapt2-x86_64/aapt2 "$@"\n' > /opt/aapt2/aapt2 \
+      && chmod +x /opt/aapt2/aapt2 \
+      && /opt/aapt2/aapt2 version \
+      && printf 'quit\n\n' | /opt/aapt2/aapt2 daemon; \
+    fi
