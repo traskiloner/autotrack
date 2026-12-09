@@ -144,6 +144,7 @@ El AAB queda en `frontend/android/app/build/outputs/bundle/release/app-release.a
 | Fallo de SDK/licencias | Actualiza versiones de plataforma/build-tools en `frontend/android/ci/Dockerfile` (deben coincidir con `compileSdkVersion` de `variables.gradle`) |
 | `Cannot run program "git": Failed to exec spawn helper` (`JDK version mismatch`) | El paquete OpenJDK del servidor donde corre Jenkins se actualizó en caliente (`apt upgrade` / `unattended-upgrades`) mientras Jenkins seguía en ejecución. Reinicia Jenkins (`sudo systemctl restart jenkins`) y añade `-Djdk.lang.Process.launchMechanism=VFORK` en `JAVA_OPTS` (ver sección 11 ter) |
 | `Could not update commit status` al clonar | En la configuración de *Branch Sources* del job Multibranch se seleccionó otra credencial (p. ej. `docker-hub-credentials`) en vez de un Personal Access Token de GitHub con permiso `repo:status` |
+| `All developers requesting access to the photo and video permissions...` | El `AndroidManifest.xml` declara `READ_MEDIA_IMAGES` o `READ_MEDIA_VIDEO`. Elimínalos: `@capacitor/camera` v8 usa el Android Photo Picker nativo en Android 13+ sin necesidad de esos permisos |
 
 ## 11 ter. Error `Failed to exec spawn helper` en el servidor de Jenkins
 
