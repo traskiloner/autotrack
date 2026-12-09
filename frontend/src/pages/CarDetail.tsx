@@ -1,7 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { ArrowLeft, Plus, Trash2, Calendar, Milestone, Coins, Layers, Wrench, AlertTriangle, Loader2, Check, Bell, BellOff, Fuel, Droplet, TrendingUp, X, FileText, Edit3, Eye, Shield } from 'lucide-react';
-import { Maintenance, CarData, Alert, InventoryPart, FuelLog, CarShareUser } from '@autotrack/shared';
+import { ArrowLeft, Plus, Trash2, Calendar, Milestone, Coins, Layers, Wrench, AlertTriangle, Loader2, Check, Bell, BellOff, Fuel, Droplet, TrendingUp, X, FileText, Edit3, Eye, Shield, Clock } from 'lucide-react';
+import type {
+  Maintenance,
+  CarData,
+  Alert,
+  InventoryPart,
+  FuelLog,
+  CarShareUser,
+} from '@autotrack/shared';
+import {
+  calculateAverageDailyMileage,
+  evaluateAlertRemaining,
+  getNextVehicleRevisionSummary,
+} from '@autotrack/shared/maintenanceSummary';
 
 interface CarDetailProps {
   carId: number;
@@ -715,45 +727,7 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
 
   const getAverageDailyMileage = () => {
     if (!car) return 0;
-    const points: { date: Date; mileage: number }[] = [];
-    
-    maintenances.forEach(m => {
-      if (m.date && m.mileage) {
-        points.push({ date: new Date(m.date), mileage: m.mileage });
-      }
-    });
-    
-    fuelLogs.forEach(f => {
-      if (f.date && f.mileage) {
-        points.push({ date: new Date(f.date), mileage: f.mileage });
-      }
-    });
-
-    points.push({ date: new Date(), mileage: car.mileage });
-    points.sort((a, b) => a.date.getTime() - b.date.getTime());
-    
-    const uniquePoints: { date: Date; mileage: number }[] = [];
-    points.forEach(p => {
-      if (uniquePoints.length === 0) {
-        uniquePoints.push(p);
-      } else {
-        const last = uniquePoints[uniquePoints.length - 1];
-        const dayDiff = Math.abs(p.date.getTime() - last.date.getTime()) / (1000 * 60 * 60 * 24);
-        if (dayDiff >= 1 && p.mileage > last.mileage) {
-          uniquePoints.push(p);
-        }
-      }
-    });
-    
-    if (uniquePoints.length < 2) return 0;
-    
-    const earliest = uniquePoints[0];
-    const latest = uniquePoints[uniquePoints.length - 1];
-    const totalDays = (latest.date.getTime() - earliest.date.getTime()) / (1000 * 60 * 60 * 24);
-    const totalKm = latest.mileage - earliest.mileage;
-    
-    if (totalDays <= 0 || totalKm <= 0) return 0;
-    return totalKm / totalDays;
+    return calculateAverageDailyMileage(car.mileage, [...maintenances, ...fuelLogs]);
   };
 
   // Helper to determine active alerts status
@@ -959,6 +933,21 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
   const canEdit = isOwner || car.access === 'editor';
   const isViewer = !isOwner && car.access === 'viewer';
 
+  const avgDailyKm = getAverageDailyMileage();
+  const nextRevision = getNextVehicleRevisionSummary(alerts, car.mileage, avgDailyKm);
+  const nextRevisionColor =
+    nextRevision?.severity === 'overdue'
+      ? 'var(--danger)'
+      : nextRevision?.severity === 'warning'
+      ? 'var(--warning)'
+      : '#f59e0b';
+  const nextRevisionBg =
+    nextRevision?.severity === 'overdue'
+      ? 'rgba(239, 68, 68, 0.15)'
+      : nextRevision?.severity === 'warning'
+      ? 'rgba(245, 158, 11, 0.18)'
+      : 'rgba(245, 158, 11, 0.12)';
+
   return (
     <>
       <div className="container animate-fade-in" style={{ paddingBottom: '60px' }}>
@@ -1113,6 +1102,84 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
           <div className="stat-info">
             <span className="stat-label">Revisiones Realizadas</span>
             <span className="stat-value">{maintenances.length}</span>
+          </div>
+        </div>
+
+        <div
+          className="glass-card stat-card"
+          onClick={() => {
+            if (!nextRevision && canEdit) {
+              openNewAlertModal();
+            } else {
+              setActiveTab('alerts');
+            }
+          }}
+          style={{
+            cursor: 'pointer',
+            borderColor:
+              nextRevision?.severity === 'overdue'
+                ? 'rgba(239, 68, 68, 0.45)'
+                : nextRevision?.severity === 'warning'
+                ? 'rgba(245, 158, 11, 0.4)'
+                : undefined,
+          }}
+          title={nextRevision ? nextRevision.alert.description : 'Programar próxima revisión o cambio de aceite'}
+        >
+          <div className="stat-icon" style={{ background: nextRevisionBg, color: nextRevisionColor }}>
+            <Wrench size={26} />
+          </div>
+          <div className="stat-info">
+            <span className="stat-label">Próxima Revisión / Aceite</span>
+            {nextRevision ? (
+              <>
+                <span
+                  className="stat-value"
+                  style={{
+                    color:
+                      nextRevision.severity === 'overdue'
+                        ? 'var(--danger)'
+                        : nextRevision.severity === 'warning'
+                        ? 'var(--warning)'
+                        : 'var(--text-primary)',
+                  }}
+                >
+                  {nextRevision.primaryValue}
+                </span>
+                <span
+                  className="stat-subtext"
+                  style={{
+                    color:
+                      nextRevision.severity === 'overdue'
+                        ? 'var(--danger)'
+                        : nextRevision.severity === 'warning'
+                        ? 'var(--warning)'
+                        : 'hsl(263, 90%, 75%)',
+                  }}
+                >
+                  {nextRevision.severity === 'overdue'
+                    ? nextRevision.kmLabel || nextRevision.timeLabel
+                    : nextRevision.remainingKm !== null && nextRevision.remainingKm > 0
+                    ? nextRevision.timeLabel
+                      ? `Faltan • ${nextRevision.timeLabel}`
+                      : nextRevision.alert.target_mileage
+                      ? `A los ${nextRevision.alert.target_mileage.toLocaleString()} km`
+                      : 'Restantes'
+                    : nextRevision.alert.target_date
+                    ? `Fecha: ${new Date(nextRevision.alert.target_date).toLocaleDateString('es-ES', { timeZone: 'UTC' })}`
+                    : nextRevision.timeLabel}
+                </span>
+                <span className="stat-desc">{nextRevision.alert.description}</span>
+              </>
+            ) : (
+              <>
+                <span className="stat-value" style={{ fontSize: '1.25rem', color: 'var(--text-secondary)' }}>
+                  Sin programar
+                </span>
+                <span className="stat-desc">
+                  {canEdit ? 'Pulsa para programar revisión' : 'Sin avisos activos'}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -1974,8 +2041,15 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                 </p>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {alerts.filter(a => !a.is_completed).slice(0, 2).map((alert) => {
+                  {alerts.filter(a => !a.is_completed).slice(0, 3).map((alert) => {
                     const status = getAlertStatus(alert, car.mileage);
+                    const rem = evaluateAlertRemaining(alert, car.mileage, avgDailyKm);
+                    const remColor =
+                      rem.severity === 'overdue'
+                        ? 'var(--danger)'
+                        : rem.severity === 'warning'
+                        ? 'var(--warning)'
+                        : 'hsl(263, 90%, 75%)';
                     return (
                       <div key={alert.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)', paddingBottom: '10px' }}>
                         <span style={{ 
@@ -1986,6 +2060,18 @@ export const CarDetail: React.FC<CarDetailProps> = ({ carId, onBack }) => {
                           {status.label}
                         </span>
                         <h4 style={{ fontSize: '0.95rem', fontWeight: 600, margin: '2px 0 4px 0' }}>{alert.description}</h4>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 10px', fontSize: '0.8rem', fontWeight: 600, color: remColor }}>
+                          {rem.kmLabel && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Milestone size={12} /> {rem.kmLabel}
+                            </span>
+                          )}
+                          {rem.timeLabel && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Clock size={12} /> {rem.timeLabel}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

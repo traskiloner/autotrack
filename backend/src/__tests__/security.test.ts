@@ -11,6 +11,9 @@ import {
   fuelLogSchema,
   alertSchema,
   sharePermissionSchema,
+  calculateAverageDailyMileage,
+  evaluateAlertRemaining,
+  getNextVehicleRevisionSummary,
 } from '@autotrack/shared';
 
 describe('Security & Validation Tests', () => {
@@ -187,6 +190,109 @@ describe('Security & Validation Tests', () => {
       });
       expect(res.status).toBe(400);
       expect(res.body.message).toBeDefined();
+    });
+  });
+
+  describe('Vehicle Revision & Oil Change Remaining Summary', () => {
+    const fixedNow = new Date(2026, 11, 9, 12, 0, 0); // 2026-12-09
+
+    it('computes average daily mileage and estimated remaining time from km', () => {
+      const dailyKm = calculateAverageDailyMileage(
+        105000,
+        [
+          { date: '2026-09-09', mileage: 100450 }, // 91 days ago -> 4550 km -> ~50 km/day
+        ],
+        fixedNow
+      );
+      expect(dailyKm).toBeGreaterThan(48);
+      expect(dailyKm).toBeLessThan(52);
+
+      const summary = evaluateAlertRemaining(
+        {
+          id: 1,
+          description: 'Cambio de aceite y filtro',
+          target_date: null,
+          target_mileage: 111000,
+          is_periodic: true,
+          interval_km: 15000,
+          is_completed: false,
+        },
+        105000,
+        50,
+        fixedNow
+      );
+
+      expect(summary.remainingKm).toBe(6000);
+      expect(summary.estimatedDaysByKm).toBe(120);
+      expect(summary.primaryValue).toBe('6.000 km');
+      expect(summary.kmLabel).toBe('Faltan 6.000 km');
+      expect(summary.timeLabel).toBe('~4 meses est.');
+      expect(summary.severity).toBe('normal');
+    });
+
+    it('handles date-only and overdue alerts accurately', () => {
+      const dateOnly = evaluateAlertRemaining(
+        {
+          id: 2,
+          description: 'Revisión anual',
+          target_date: '2027-03-09',
+          target_mileage: null,
+          is_completed: false,
+        },
+        80000,
+        0,
+        fixedNow
+      );
+      expect(dateOnly.remainingKm).toBeNull();
+      expect(dateOnly.remainingDaysByDate).toBe(90);
+      expect(dateOnly.primaryValue).toBe('3 meses');
+      expect(dateOnly.timeLabel).toBe('Faltan 3 meses');
+
+      const overdueKm = evaluateAlertRemaining(
+        {
+          id: 3,
+          description: 'Cambio de aceite',
+          target_date: null,
+          target_mileage: 99500,
+          is_completed: false,
+        },
+        100000,
+        40,
+        fixedNow
+      );
+      expect(overdueKm.severity).toBe('overdue');
+      expect(overdueKm.remainingKm).toBe(-500);
+      expect(overdueKm.kmLabel).toBe('Superado en 500 km');
+    });
+
+    it('selects the soonest oil change or revision alert for the vehicle summary', () => {
+      const picked = getNextVehicleRevisionSummary(
+        [
+          {
+            id: 10,
+            description: 'Revisión anual',
+            target_date: '2027-11-09',
+            target_mileage: null,
+            is_completed: false,
+          },
+          {
+            id: 11,
+            description: 'Cambio de aceite y revisión periódica',
+            target_date: null,
+            target_mileage: 121500,
+            is_periodic: true,
+            is_completed: false,
+          },
+        ],
+        120000,
+        50,
+        fixedNow
+      );
+
+      expect(picked).not.toBeNull();
+      expect(picked?.alert.id).toBe(11);
+      expect(picked?.remainingKm).toBe(1500);
+      expect(picked?.timeLabel).toBe('~1 mes est.');
     });
   });
 });

@@ -281,6 +281,8 @@ button, .btn {
 .stat-info {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  flex: 1;
 }
 
 .stat-label {
@@ -293,6 +295,22 @@ button, .btn {
   font-size: 1.8rem;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.stat-subtext {
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.stat-desc {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
 }
 
 /* Cars Grid */
@@ -373,6 +391,62 @@ button, .btn {
 .detail-value {
   font-size: 0.95rem;
   font-weight: 500;
+}
+
+.car-next-service {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(138, 43, 226, 0.07);
+  border: 1px solid rgba(138, 43, 226, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.car-next-service.warning {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.car-next-service.overdue {
+  background: rgba(239, 68, 68, 0.09);
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.car-next-service.empty {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: rgba(255, 255, 255, 0.06);
+}
+
+.car-next-service-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.car-next-service-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.car-next-service-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 0.84rem;
+  font-weight: 700;
 }
 
 /* Modal styling */
@@ -1324,10 +1398,19 @@ button, .btn {
     text-align: center;
     gap: 8px;
   }
+
+  .stat-info {
+    width: 100%;
+  }
+
+  .stat-value {
+    font-size: 1.35rem;
+  }
   
   .stat-icon {
     width: 44px;
     height: 44px;
+    flex-shrink: 0;
   }
   
   /* Responsive Tables */

@@ -1,4 +1,16 @@
 export * from './schemas';
+export {
+  calculateAverageDailyMileage,
+  formatRemainingDuration,
+  evaluateAlertRemaining,
+  getNextVehicleRevisionSummary,
+} from './maintenanceSummary';
+export type {
+  MileageHistoryPoint,
+  SchedulableAlertLike,
+  AlertUrgencySeverity,
+  AlertRemainingSummary,
+} from './maintenanceSummary';
 
 export type Role = 'user' | 'admin';
 
@@ -48,6 +60,8 @@ export interface CarData {
   } | null;
   /** Present on GET /api/cars and GET /api/cars/:id */
   access?: CarAccess;
+  /** Estimated daily km computed from maintenance & fuel log history */
+  avg_daily_km?: number;
 }
 
 export interface CarShareUser {

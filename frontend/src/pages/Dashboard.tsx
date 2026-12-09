@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Car, Trash2, Milestone, Calendar, Palette, Loader2, AlertTriangle, Edit3, Eye } from 'lucide-react';
-import { CarData, AlertData, MaintenanceData } from '@autotrack/shared';
+import { Plus, Car, Trash2, Milestone, Calendar, Palette, Loader2, AlertTriangle, Edit3, Eye, Wrench, Clock } from 'lucide-react';
+import type { CarData, AlertData, MaintenanceData } from '@autotrack/shared';
+import {
+  calculateAverageDailyMileage,
+  getNextVehicleRevisionSummary,
+} from '@autotrack/shared/maintenanceSummary';
 
 interface DashboardProps {
   onSelectCar: (carId: number) => void;
@@ -74,6 +78,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
       });
 
       setCars([newCar, ...cars]);
+      try {
+        const alertsData = await apiFetch('/api/alerts');
+        setAlerts(alertsData);
+      } catch {
+        // Non-blocking refresh of default alerts created with the car
+      }
       setShowModal(false);
       setBrand('');
       setModel('');
@@ -334,6 +344,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
             {cars.map((car) => {
               // Check if this specific car has any triggered alerts
               const hasAlerts = triggeredAlerts.some((a) => a.car_id === car.id);
+              const carAlerts = alerts.filter((a) => a.car_id === car.id);
+              const fallbackDailyKm = calculateAverageDailyMileage(
+                car.mileage || 0,
+                maintenances.filter((m) => m.car_id === car.id)
+              );
+              const avgDailyKm = car.avg_daily_km && car.avg_daily_km > 0 ? car.avg_daily_km : fallbackDailyKm;
+              const nextRevision = getNextVehicleRevisionSummary(carAlerts, car.mileage || 0, avgDailyKm);
+
+              const revisionAccentColor =
+                nextRevision?.severity === 'overdue'
+                  ? 'var(--danger)'
+                  : nextRevision?.severity === 'warning'
+                  ? 'var(--warning)'
+                  : 'hsl(263, 90%, 75%)';
+
               return (
                 <div 
                   key={car.id} 
@@ -400,6 +425,62 @@ export const Dashboard: React.FC<DashboardProps> = ({ onSelectCar }) => {
                         </span>
                       </div>
                     </div>
+
+                    {/* Next Revision / Oil Change Summary */}
+                    {nextRevision ? (
+                      <div className={`car-next-service ${nextRevision.severity}`}>
+                        <div className="car-next-service-header">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                            <Wrench size={12} style={{ color: revisionAccentColor }} />
+                            Próxima revisión / aceite
+                          </span>
+                          {nextRevision.severity === 'overdue' && (
+                            <span style={{ color: 'var(--danger)' }}>¡Vencida!</span>
+                          )}
+                          {nextRevision.severity === 'warning' && (
+                            <span style={{ color: 'var(--warning)' }}>Próxima</span>
+                          )}
+                        </div>
+                        <div className="car-next-service-title" title={nextRevision.alert.description}>
+                          {nextRevision.alert.description}
+                        </div>
+                        <div className="car-next-service-metrics" style={{ color: revisionAccentColor }}>
+                          {nextRevision.kmLabel && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Milestone size={13} />
+                              {nextRevision.kmLabel}
+                            </span>
+                          )}
+                          {nextRevision.kmLabel && nextRevision.timeLabel && (
+                            <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>•</span>
+                          )}
+                          {nextRevision.timeLabel ? (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Clock size={13} />
+                              {nextRevision.timeLabel}
+                            </span>
+                          ) : (
+                            nextRevision.alert.target_mileage && (
+                              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                                (a los {nextRevision.alert.target_mileage.toLocaleString()} km)
+                              </span>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="car-next-service empty">
+                        <div className="car-next-service-header">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                            <Wrench size={12} />
+                            Próxima revisión / aceite
+                          </span>
+                        </div>
+                        <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                          Sin revisión programada
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '12px', minHeight: '34px' }}>

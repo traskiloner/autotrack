@@ -4,6 +4,7 @@ import prisma from '../db';
 import { sendCarSharedEmail, sendCarUnsharedEmail } from '../services/emailService';
 import { deleteUploadedFile } from './uploadController';
 import { logger } from '../logger';
+import { calculateAverageDailyMileage } from '@autotrack/shared';
 
 export async function getCars(req: AuthenticatedRequest, res: Response) {
   const userId = req.user?.id;
@@ -28,6 +29,12 @@ export async function getCars(req: AuthenticatedRequest, res: Response) {
           where: { user_id: userId },
           select: { can_edit: true },
         },
+        maintenances: {
+          select: { date: true, mileage: true },
+        },
+        fuel_logs: {
+          select: { date: true, mileage: true },
+        },
       },
       orderBy: { created_at: 'desc' },
     });
@@ -37,9 +44,15 @@ export async function getCars(req: AuthenticatedRequest, res: Response) {
       if (car.user_id !== userId) {
         access = car.shares[0]?.can_edit ? 'editor' : 'viewer';
       }
+      const avgDailyKm = calculateAverageDailyMileage(car.mileage || 0, [
+        ...car.maintenances,
+        ...car.fuel_logs,
+      ]);
+      const { maintenances: _m, fuel_logs: _f, ...carRest } = car;
       return {
-        ...car,
+        ...carRest,
         access,
+        avg_daily_km: Number(avgDailyKm.toFixed(2)),
       };
     });
 
@@ -75,6 +88,12 @@ export async function getCarById(req: AuthenticatedRequest, res: Response) {
           where: { user_id: userId },
           select: { can_edit: true },
         },
+        maintenances: {
+          select: { date: true, mileage: true },
+        },
+        fuel_logs: {
+          select: { date: true, mileage: true },
+        },
       },
     });
 
@@ -87,9 +106,16 @@ export async function getCarById(req: AuthenticatedRequest, res: Response) {
       access = car.shares[0]?.can_edit ? 'editor' : 'viewer';
     }
 
+    const avgDailyKm = calculateAverageDailyMileage(car.mileage || 0, [
+      ...car.maintenances,
+      ...car.fuel_logs,
+    ]);
+    const { maintenances: _m, fuel_logs: _f, ...carRest } = car;
+
     res.json({
-      ...car,
+      ...carRest,
       access,
+      avg_daily_km: Number(avgDailyKm.toFixed(2)),
     });
   } catch (err) {
     logger.error({ err }, 'Error fetching car');
